@@ -1,5 +1,6 @@
 package com.jeerovan.comfer
 
+import android.graphics.Canvas
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.foundation.layout.Box
@@ -24,6 +25,25 @@ import org.junit.Test
 
 class ClockTextCacheTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun colonDrawingRequestsTheOutlineOnlyWhenScaleChangesDotSpacing() {
+        val canvas = Canvas()
+        var measurements = 0
+        var draws = 0
+        val outline = lazy {
+            measurements++
+            ColonGap(-10f, -4f)
+        }
+        drawWithFixedColonGap(canvas, outline, 1f, 0f, 0f) { draws++ }
+        assertEquals(0, measurements)
+        assertEquals(1, draws)
+
+        for (scale in listOf(.6f, 1.7f)) {
+            drawWithFixedColonGap(canvas, outline, scale, 0f, 0f) { draws++ }
+        }
+        assertEquals(1, measurements)
+        assertEquals(5, draws)
+    }
 
     @Test fun minuteChangesReuseBothNumeralSizesAndConfigurationChangesStayFresh() {
         lateinit var measurer: TextMeasurer

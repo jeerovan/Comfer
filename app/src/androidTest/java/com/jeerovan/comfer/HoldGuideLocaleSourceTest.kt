@@ -63,9 +63,15 @@ class HoldGuideLocaleSourceTest {
         )
         val deadline = SystemClock.uptimeMillis() + 10000
         do {
-            var current = ""
-            instrumentation.runOnMainSync {
-                current = AppCompatDelegate.getApplicationLocales().toLanguageTags()
+            // There may be no active AppCompat delegate between scenarios. On Android 13+
+            // the platform owns the selection, including a completed return to system default.
+            val current = if (android.os.Build.VERSION.SDK_INT >= 33) {
+                instrumentation.targetContext.getSystemService(android.app.LocaleManager::class.java)
+                    .applicationLocales.toLanguageTags()
+            } else {
+                var selected = ""
+                instrumentation.runOnMainSync { selected = AppCompatDelegate.getApplicationLocales().toLanguageTags() }
+                selected
             }
             if (current == tag) return
             SystemClock.sleep(50)
@@ -79,6 +85,16 @@ class HoldGuideLocaleSourceTest {
         var direction: LayoutDirection? = null
         var geometry = emptyList<Float>()
         ActivityScenario.launch(GuideActivity::class.java).use { scenario ->
+            // The picker can return before Android applies the new configuration to this window.
+            compose.waitUntil(10_000) {
+                var applied = false
+                scenario.onActivity { activity ->
+                    val configuration = activity.resources.configuration
+                    applied = configuration.locales[0].language == locale.language &&
+                        configuration.layoutDirection == locale.layoutDirection
+                }
+                applied
+            }
             scenario.onActivity { activity ->
                 assertEquals(locale.language, activity.resources.configuration.locales[0].language)
                 activity.setContent {

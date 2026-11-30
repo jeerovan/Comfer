@@ -341,4 +341,6 @@
     <string name="notification_rule_outcome_unavailable">نمی‌توان اطلاعیه را حذف کرد</string>
     <string name="ui_app_launch_restricted">نمی‌توان برنامه را باز کرد. در این حالت، محدودیت‌های اجرایی را در تنظیمات تلفن خود بررسی کنید.</string>
     <string name="backup_error_access">دسترسی ممنوع شد. دوباره پرونده یا پوشه را انتخاب کنید و اجازه دسترسی دهید.</string>
+    <string name="weather_enable_location">روشن کردن مکان</string>
+    <string name="weather_location_unavailable">مکان در دسترس نیست</string>
 </resources>

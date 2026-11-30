@@ -1,6 +1,7 @@
 package com.jeerovan.comfer
 
 import android.content.Context
+import android.util.Log
 import androidx.activity.compose.ManagedActivityResultLauncher
 import androidx.activity.result.ActivityResult
 import androidx.activity.result.IntentSenderRequest
@@ -12,38 +13,48 @@ import com.google.android.play.core.install.InstallStateUpdatedListener
 import com.google.android.play.core.install.model.AppUpdateType
 import com.google.android.play.core.install.model.InstallStatus
 import com.google.android.play.core.install.model.UpdateAvailability
+import com.google.android.play.core.ktx.requestAppUpdateInfo
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.withContext
 
-class AppUpdateHandler(private val context: Context) {
+class AppUpdateHandler(
+    private val context: Context,
+    createManager: (Context) -> AppUpdateManager = AppUpdateManagerFactory::create
+) {
     // Lazy initialization ensures this is only created when needed
-    val appUpdateManager: AppUpdateManager by lazy {
-        AppUpdateManagerFactory.create(context)
+    private val appUpdateManager: AppUpdateManager by lazy {
+        createManager(context)
     }
 
     private fun shouldPromptUser(): Boolean {
         return PreferenceManager.shouldAppUpdatePromptUser(context)
     }
 
-    fun checkForUpdate(
+    suspend fun checkForUpdate(
         onUpdateAvailable: (AppUpdateInfo) -> Unit,
         onUpdateDownloaded: () -> Unit
     ) {
-        appUpdateManager.appUpdateInfo.addOnSuccessListener { info ->
-            val isAvailable = info.updateAvailability() == UpdateAvailability.UPDATE_AVAILABLE
-            val isAllowed = info.isUpdateTypeAllowed(AppUpdateType.FLEXIBLE)
+        // Both creating the manager and submitting the request can synchronously call Play.
+        val info = try {
+            withContext(Dispatchers.IO) { appUpdateManager.requestAppUpdateInfo() }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Log.d("AppUpdateHandler", "Play update check unavailable", error)
+            return
+        }
 
-            if (info.installStatus() == InstallStatus.DOWNLOADED) {
-                onUpdateDownloaded()
-                return@addOnSuccessListener
-            }
-
-            if (isAvailable && isAllowed && shouldPromptUser()) {
-                onUpdateAvailable(info)
-            }
+        if (info.installStatus() == InstallStatus.DOWNLOADED) {
+            onUpdateDownloaded()
+        } else if (info.updateAvailability() == UpdateAvailability.UPDATE_AVAILABLE &&
+            info.isUpdateTypeAllowed(AppUpdateType.FLEXIBLE) && shouldPromptUser()
+        ) {
+            onUpdateAvailable(info)
         }
     }
 

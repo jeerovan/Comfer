@@ -174,7 +174,6 @@ import android.graphics.drawable.Drawable
 import android.os.Build
 import android.os.SystemClock
 import android.os.Trace
-import android.os.PowerManager
 import android.provider.AlarmClock
 import android.service.notification.StatusBarNotification
 import android.util.Log
@@ -536,9 +535,8 @@ class MainActivity : AppCompatActivity() {
             }
         })
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        // Only set colors for Android 14 and below to avoid deprecation warnings
+        // Older devices get the status bar color from Home's theme at window creation.
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-            window.statusBarColor = android.graphics.Color.TRANSPARENT
             window.navigationBarColor = android.graphics.Color.TRANSPARENT
         }
         // Handle display cutout
@@ -592,24 +590,16 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
-        lifecycleScope.launch {
-            settingsViewModel.loadSettings()
-            mainViewModel.reloadImagePath()
-        }
+        settingsViewModel.loadSettings()
+        mainViewModel.reloadImagePath()
         // Preserve lifecycle order; the manager applies pending RemoteViews on Main.
         widgetHosts.startListening()
     }
 
     override fun onStop(){
         super.onStop()
-        val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
-        // Check if the screen is ON or OFF
-        if (powerManager.isInteractive) {
-            lifecycleScope.launch {
-                mainViewModel.clearImagePath()
-            }
-        }
         widgetHosts.stopListening()
+        mainViewModel.unloadWallpaperIfInteractive()
     }
 }
 
@@ -3679,6 +3669,7 @@ fun AppListOverlay(apps: List<AppInfo>,
                 notificationPackages,
                 updateCenterIndex = { updateCenterAppIndex(it) },
                 scrollOffset = -drawerScroll.offset,
+                occurrenceOffset = -drawerScroll.wrappedIconSteps,
                 iconSize = iconSize,
                 iconShape = iconShape,
                 updateCenterIconGeom = { x, y, size ->
@@ -4385,6 +4376,7 @@ fun UshapedAppList(
     iconSize: Dp,
     iconShape: Shape,
     updateCenterIconGeom: (x: Float, y: Float, size: Float) -> Unit,
+    occurrenceOffset: Long = 0L,
     onTappingFolder: ((String) -> Unit)? = null
 ) {
     val sidePadding = 18.dp
@@ -4503,7 +4495,7 @@ fun UshapedAppList(
             // Preserve the identity of an app occurrence as it moves between slots.
             // The unwrapped logical index also stays unique when a small app list is
             // repeated around the U-shape, avoiding duplicate package-name keys.
-            key(logicalIndex) {
+            key(logicalIndex + occurrenceOffset) {
                 val renderedSizePx = with(density) { size.toPx() }
                 // Layout offset/size round to whole pixels, visibly stepping at
                 // low sensitivity. Keep a sharp, fixed-size icon layer and apply
@@ -5546,16 +5538,7 @@ fun WidgetDate(
     backgroundColor: Color = Color.Black,
     glassBackground: Color? = null
 ){
-    var date by remember { mutableStateOf(SimpleDateFormat("EEE MMM d", Locale.getDefault()).format(System.currentTimeMillis())) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            // Create new SimpleDateFormat instance in coroutine scope
-            val dateFormat = SimpleDateFormat("EEE MMM d", Locale.getDefault())
-            val now = System.currentTimeMillis()
-            date = dateFormat.format(now)  // No Date object needed
-            delay(1000)
-        }
-    }
+    val date = rememberWidgetDate()
     val customColor = !settings.autoWallpapers && !settings.monochrome
     val borderColor = if(showBorder) {
         if(customColor) settings.dateFontColor else foregroundColor

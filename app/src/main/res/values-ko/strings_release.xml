@@ -341,4 +341,6 @@
     <string name="ui_error_reading_logs">로그 파일을 읽을 수 없습니다.</string>
     <string name="guide_android_back">안드로이드의 뒤로 단추</string>
     <string name="guide_last_refresh_label">마지막 성공적인 새로 고침</string>
+    <string name="weather_enable_location">위치 켜기</string>
+    <string name="weather_location_unavailable">위치를 확인할 수 없음</string>
 </resources>

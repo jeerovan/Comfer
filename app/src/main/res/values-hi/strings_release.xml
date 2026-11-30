@@ -341,4 +341,6 @@
     <string name="notification_rule_outcome_unavailable">सूचना हटा नहीं सका</string>
     <string name="ui_app_launch_restricted">अनुप्रयोग खोल नहीं सका. अपने फोन की सेटिंग्स में अनुप्रयोग प्रारंभ प्रतिबंधों को जाँचें.</string>
     <string name="backup_error_access">पहुँच अस्वीकृत. फ़ाइल या फ़ोल्डर को फिर से चुनें और पहुँच स्वीकारें.</string>
+    <string name="weather_enable_location">लोकेशन चालू करें</string>
+    <string name="weather_location_unavailable">लोकेशन उपलब्ध नहीं है</string>
 </resources>

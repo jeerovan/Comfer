@@ -36,10 +36,11 @@ internal fun measureColonGap(paint: Paint): ColonGap? {
 
 /** The surrounding line stretches vertically; draw each dot closer to retain its empty gap. */
 internal inline fun drawWithFixedColonGap(
-    canvas: Canvas, gap: ColonGap?, scale: Float, angle: Float, rimWidth: Float,
+    canvas: Canvas, measuredGap: Lazy<ColonGap?>?, scale: Float, angle: Float, rimWidth: Float,
     draw: () -> Unit,
 ) {
-    if (gap == null || scale == 1f) { draw(); return }
+    val gap = if (scale == 1f) null else measuredGap?.value
+    if (gap == null) { draw(); return }
     val radians = Math.toRadians(angle.toDouble())
     val shift = (scale - 1f) / scale * (gap.size - rimWidth).coerceAtLeast(0f) / 2f * cos(radians).toFloat()
     for (upper in listOf(true, false)) {

@@ -341,4 +341,6 @@
     <string name="notification_rule_outcome_unavailable">لم يكن من الممكن إزالة الإخطار</string>
     <string name="ui_app_launch_restricted">لم يكن من الممكن فتح التطبيق. تحقق من قيود إطلاق التطبيق في إعدادات هاتفك.</string>
     <string name="backup_error_access">ولم يسمح له بالدخول. انقر على الملف أو المجلد مرة أخرى وسمحوا للوصول.</string>
+    <string name="weather_enable_location">تفعيل الموقع الجغرافي</string>
+    <string name="weather_location_unavailable">الموقع الجغرافي غير متاح</string>
 </resources>

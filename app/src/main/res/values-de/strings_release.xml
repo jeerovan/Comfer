@@ -341,4 +341,6 @@
     <string name="notification_rule_outcome_unavailable">Die Benachrichtigung konnte nicht entfernt werden</string>
     <string name="ui_app_launch_restricted">Die App konnte nicht geöffnet werden. Überprüfen Sie die Einschränkungen für das Starten von Apps in den Einstellungen Ihres Telefons.</string>
     <string name="backup_error_access">Der Zugriff wurde verweigert. Wählen Sie die Datei oder den Ordner erneut aus und gewähren Sie Zugriff.</string>
+    <string name="weather_enable_location">Standort aktivieren</string>
+    <string name="weather_location_unavailable">Standort nicht verfügbar</string>
 </resources>

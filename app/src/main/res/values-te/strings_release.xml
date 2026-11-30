@@ -341,4 +341,6 @@
     <string name="ui_error_reading_logs">లాగ్ ఫైలును చదవలేక పోయింది.</string>
     <string name="guide_android_back">Android యొక్క బ్యాక్ బటన్</string>
     <string name="guide_last_refresh_label">చివరి విజయవంతమైన నవీకరణ</string>
+    <string name="weather_enable_location">లొకేషన్ ఆన్ చేయండి</string>
+    <string name="weather_location_unavailable">లొకేషన్ అందుబాటులో లేదు</string>
 </resources>

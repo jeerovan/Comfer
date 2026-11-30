@@ -8,6 +8,10 @@
         <item name="android:windowAnimationStyle">@style/LauncherReappearOnAppExit</item>
     </style>
 
+    <style name="Theme.Comfer.Home" parent="Theme.Comfer">
+        <item name="android:statusBarColor">@android:color/transparent</item>
+    </style>
+
     <!-- Native text-selection controls must follow the same night mode as Notes' Compose UI. -->
     <style name="Theme.Comfer.Notes" parent="Theme.AppCompat.DayNight.NoActionBar">
         <item name="android:windowShowWallpaper">true</item>

@@ -341,4 +341,6 @@
     <string name="notification_rule_outcome_unavailable">לא ניתן להסיר את התזכורת</string>
     <string name="ui_app_launch_restricted">לא יכולתי לפתוח את התוכנית. בדוק את הגבלות ההפעלה של התוכנית בהגדרות הטלפון שלך.</string>
     <string name="backup_error_access">הגישה נדחתה. בחר את הקובץ או התיקיה שוב והרשה גישה.</string>
+    <string name="weather_enable_location">הפעלת המיקום</string>
+    <string name="weather_location_unavailable">המיקום אינו זמין</string>
 </resources>

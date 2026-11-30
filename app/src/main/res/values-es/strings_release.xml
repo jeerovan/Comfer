@@ -341,4 +341,6 @@
     <string name="notification_rule_outcome_unavailable">No se pudo eliminar la notificación</string>
     <string name="ui_app_launch_restricted">No se pudo abrir la aplicación. Comprueba las restricciones de inicio de la aplicación en los ajustes del teléfono.</string>
     <string name="backup_error_access">El acceso fue denegado. Seleccione el archivo o carpeta de nuevo y permita el acceso.</string>
+    <string name="weather_enable_location">Activar ubicación</string>
+    <string name="weather_location_unavailable">Ubicación no disponible</string>
 </resources>

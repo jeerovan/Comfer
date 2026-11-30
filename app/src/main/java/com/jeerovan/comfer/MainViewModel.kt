@@ -2,6 +2,7 @@ package com.jeerovan.comfer
 
 import android.app.Application
 import android.content.Context
+import android.os.PowerManager
 import android.util.Log
 import androidx.datastore.preferences.core.edit
 import androidx.lifecycle.AndroidViewModel
@@ -24,6 +25,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
+// An in-flight Binder call can outlive cancellation during a rapid Home return.
+private val wallpaperPowerDispatcher = Dispatchers.IO.limitedParallelism(1)
+
 data class MainUiState (
     val imagePath:String? = null,
     val iconVersion:Int = 0,
@@ -33,6 +37,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _uiState = MutableStateFlow(MainUiState())
     val uiState = _uiState.asStateFlow()
     private var backgroundLoadJob: Job? = null
+    private var wallpaperUnloadJob: Job? = null
     private var wallpaperChangeJob: Job? = null
     private val _backPressEvent = MutableSharedFlow<Unit>()
     val backPressEvent = _backPressEvent.asSharedFlow()
@@ -91,6 +96,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
     fun reloadImagePath() {
+        // A slow power-service response from the previous stop belongs to that stop.
+        wallpaperUnloadJob?.cancel()
         viewModelScope.launch {
             StartupCoordinator.awaitReady()
             val context: Context = getApplication()
@@ -117,10 +124,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
-    fun clearImagePath() { // unloads on screen off
-        viewModelScope.launch {
-            _uiState.update { it.copy(imagePath = null) }
-        }
+    internal fun unloadWallpaperIfInteractive(readInteractive: () -> Boolean = {
+        getApplication<Application>().getSystemService(PowerManager::class.java)?.isInteractive == true
+    }): Job {
+        wallpaperUnloadJob?.cancel()
+        return viewModelScope.launch {
+            val interactive = try {
+                withContext(wallpaperPowerDispatcher) { readInteractive() }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: RuntimeException) {
+                Log.w("MainViewModel", "Keeping wallpaper after power state query failed", error)
+                return@launch
+            }
+            if (interactive) _uiState.update { it.copy(imagePath = null) }
+        }.also { wallpaperUnloadJob = it }
     }
 
     internal suspend fun refreshScheduledWallpaper() {

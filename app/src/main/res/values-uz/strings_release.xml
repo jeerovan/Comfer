@@ -341,4 +341,6 @@
     <string name="ui_error_reading_logs">Jurnal fayli o‘qilmadi.</string>
     <string name="guide_android_back">Android\'ning Orqaga tugmasi</string>
     <string name="guide_last_refresh_label">So‘nggi muvaffaqiyatli yangilanish</string>
+    <string name="weather_enable_location">Joylashuvni yoqing</string>
+    <string name="weather_location_unavailable">Joylashuv aniqlanmadi</string>
 </resources>

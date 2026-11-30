@@ -341,4 +341,6 @@
     <string name="notification_rule_outcome_unavailable">Impossibile rimuovere la notifica</string>
     <string name="ui_app_launch_restricted">Impossibile aprire l\'app. Controlla le restrizioni di avvio dell\'app nelle impostazioni del telefono.</string>
     <string name="backup_error_access">L\'accesso è stato negato. Selezionare di nuovo il file o la cartella e consentire l\'accesso.</string>
+    <string name="weather_enable_location">Attiva la posizione</string>
+    <string name="weather_location_unavailable">Posizione non disponibile</string>
 </resources>

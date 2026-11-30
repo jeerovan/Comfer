@@ -6,7 +6,6 @@ import com.jeerovan.comfer.ui.rememberThumbReach
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 
 import com.jeerovan.comfer.utils.FlowerShape
-import android.Manifest
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Context
@@ -139,7 +138,6 @@ import androidx.compose.ui.window.DialogProperties
 import com.jeerovan.comfer.ui.theme.ComferTheme
 import com.jeerovan.comfer.utils.CommonUtil.isDefaultLauncher
 import androidx.core.net.toUri
-import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -291,11 +289,7 @@ fun SettingsScreen(settingsViewModel: SettingsViewModel) {
             }
         }
     }
-    val weatherLocationPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        settingsViewModel.setWeatherWidgetEnabled(granted)
-    }
+    val requestWeatherLocation = rememberWeatherLocationSetup()
     var journalPassword by remember { mutableStateOf("") }
     var protectedNotesForBackup by remember { mutableStateOf(false) }
     var showJournalExportPassword by remember { mutableStateOf(false) }
@@ -384,18 +378,8 @@ fun SettingsScreen(settingsViewModel: SettingsViewModel) {
     }
 
     fun updateWeatherWidget(enabled: Boolean) {
-        if (!enabled) {
-            settingsViewModel.setWeatherWidgetEnabled(false)
-        } else if (
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.ACCESS_COARSE_LOCATION,
-            ) == PackageManager.PERMISSION_GRANTED
-        ) {
-            settingsViewModel.setWeatherWidgetEnabled(true)
-        } else {
-            weatherLocationPermissionLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
-        }
+        settingsViewModel.setWeatherWidgetEnabled(enabled)
+        if (enabled) requestWeatherLocation(false)
     }
 
     val leftSwipeApp = settingsState.leftSwipeApp

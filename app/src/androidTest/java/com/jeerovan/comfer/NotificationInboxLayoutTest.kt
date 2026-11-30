@@ -6,9 +6,13 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import com.jeerovan.comfer.notifications.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.*
 import org.junit.Assert.*
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class NotificationInboxLayoutTest {
     @get:Rule val compose = createComposeRule()
@@ -23,6 +27,29 @@ class NotificationInboxLayoutTest {
     @Test fun homeEntryRemainsAvailable() {
         compose.setContent { MaterialTheme { NotificationHomeEntry(24.dp, true) } }
         compose.onNodeWithContentDescription("Notification inbox").assertIsDisplayed().assertHasClickAction()
+    }
+    @Test fun homeEntryShowsCommittedSetupWhilePreferenceWriteIsInFlight() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val inbox = compose.onNodeWithContentDescription(context.getString(R.string.notification_inbox))
+        val editing = CountDownLatch(1)
+        val allowCommit = CountDownLatch(1)
+        val writer = async(Dispatchers.Default) {
+            NotificationPreferences.update {
+                editing.countDown()
+                check(allowCommit.await(5, TimeUnit.SECONDS)) { "Home waited for the preference writer" }
+                it.copy(setup = false)
+            }
+        }
+        try {
+            assertTrue("Edit must be in progress", editing.await(5, TimeUnit.SECONDS))
+            compose.setContent { MaterialTheme { NotificationHomeEntry(24.dp, hasAccess = false) } }
+            inbox.assertIsDisplayed().assertHasClickAction()
+        } finally {
+            allowCommit.countDown()
+        }
+        assertTrue(writer.await())
+        compose.waitForIdle()
+        inbox.assertDoesNotExist()
     }
     @Test fun globalPauseLivesBelowViewChoicesAndNotOnContextPages() {
         compose.setContent { MaterialTheme { NotificationInbox(onBack = {}) } }

@@ -40,9 +40,14 @@ object NotificationPreferences {
     val state = mutable.asStateFlow()
     private val mutableRecoveryNeeded = MutableStateFlow(false)
     val recoveryNeeded = mutableRecoveryNeeded.asStateFlow()
-    private var preferences: android.content.SharedPreferences? = null
+    @Volatile private var preferences: android.content.SharedPreferences? = null
     private val writes = Mutex()
-    @Synchronized fun initialize(context: Context) {
+    fun initialize(context: Context) {
+        // A warm reader can use the published state while a writer commits to disk.
+        if (preferences == null) initializeOnce(context)
+    }
+
+    @Synchronized private fun initializeOnce(context: Context) {
         if (preferences != null) return
         val prefs = context.applicationContext.getSharedPreferences("notification_configuration", Context.MODE_PRIVATE)
         mutable.value = runCatching {

@@ -1,7 +1,6 @@
 package com.jeerovan.comfer
 
 import android.content.Intent
-import android.content.res.Resources
 import android.graphics.Bitmap
 import android.os.SystemClock
 import androidx.activity.compose.setContent
@@ -25,6 +24,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.core.app.LocaleManagerCompat
 import androidx.core.text.layoutDirection
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
@@ -40,7 +40,8 @@ class WidgetGlassLocaleSourceTest {
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
 
     @Test fun systemAndInAppLanguageProduceTheSameWidgetGeometry() {
-        val systemTag = Resources.getSystem().configuration.locales[0].toLanguageTag()
+        val systemTag = requireNotNull(LocaleManagerCompat.getSystemLocales(instrumentation.targetContext)[0])
+            .toLanguageTag()
         val systemLanguage = Locale.forLanguageTag(systemTag).language
         InstrumentationRegistry.getArguments().getString("expectedSystemLanguage")?.let {
             assertEquals("Device system language", it, systemLanguage)
@@ -63,6 +64,23 @@ class WidgetGlassLocaleSourceTest {
             changeLanguage("")
             assertEquals("Returning to system language", inherited,
                 capture(systemTag, "system-$systemLanguage-restored"))
+        } finally {
+            changeLanguage(previous)
+        }
+    }
+
+    @Test fun languageOnlyPickerKeepsTheRegionalHomeDate() {
+        val system = requireNotNull(LocaleManagerCompat.getSystemLocales(instrumentation.targetContext)[0])
+        val previous = AppCompatDelegate.getApplicationLocales().toLanguageTags()
+        try {
+            changeLanguage(system.language)
+            ActivityScenario.launch(GuideActivity::class.java).use { scenario ->
+                scenario.onActivity { activity ->
+                    activity.setContent { WidgetDate(SettingsUiState(), Color.White, false) }
+                }
+                val expected = java.text.SimpleDateFormat("EEE MMM d", system).format(System.currentTimeMillis())
+                compose.onNodeWithText(expected).assertIsDisplayed()
+            }
         } finally {
             changeLanguage(previous)
         }
@@ -94,6 +112,16 @@ class WidgetGlassLocaleSourceTest {
         var direction: LayoutDirection? = null
         var result = emptyList<List<Float>>()
         ActivityScenario.launch(GuideActivity::class.java).use { scenario ->
+            // The selected tag can change before Android applies the new layout direction.
+            compose.waitUntil(timeoutMillis = 10_000) {
+                var applied = false
+                scenario.onActivity { activity ->
+                    val config = activity.resources.configuration
+                    applied = config.locales[0].language == expectedLanguage &&
+                        config.layoutDirection == Locale.forLanguageTag(tag).layoutDirection
+                }
+                applied
+            }
             scenario.onActivity { activity ->
                 assertEquals("Activity locale: $name", expectedLanguage,
                     activity.resources.configuration.locales[0].language)

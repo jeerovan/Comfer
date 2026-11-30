@@ -1,7 +1,9 @@
 package com.jeerovan.comfer
 
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -10,7 +12,7 @@ class StartupGateTest {
     @Test
     fun awaitReadySuspendsUntilReady() = runBlocking {
         val gate = StartupGate()
-        val waiter = async {
+        val waiter = async(start = CoroutineStart.UNDISPATCHED) {
             gate.awaitReady()
             true
         }
@@ -28,7 +30,7 @@ class StartupGateTest {
         val failure = IllegalStateException("migration failed")
         gate.markFailed(failure)
 
-        val retry = async {
+        val retry = async(start = CoroutineStart.UNDISPATCHED) {
             gate.awaitReady()
             true
         }
@@ -36,6 +38,7 @@ class StartupGateTest {
         assertTrue(gate.state.value is StartupState.Failed)
 
         gate.markInitializing()
+        yield()
         assertFalse(retry.isCompleted)
 
         gate.markReady()

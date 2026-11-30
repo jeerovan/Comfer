@@ -341,4 +341,6 @@
     <string name="notification_rule_outcome_unavailable">Δεν ήταν δυνατή η κατάργηση της ειδοποίησης</string>
     <string name="ui_app_launch_restricted">Δεν ήταν δυνατό να ανοίξετε την εφαρμογή. Ελέγξτε τους περιορισμούς εκκίνησης εφαρμογών στις ρυθμίσεις του τηλεφώνου σας.</string>
     <string name="backup_error_access">Η πρόσβαση απορρίφθηκε. Επιλέξτε ξανά το αρχείο ή τον φάκελο και επιτρέψτε την πρόσβαση.</string>
+    <string name="weather_enable_location">Ενεργοποίηση τοποθεσίας</string>
+    <string name="weather_location_unavailable">Η τοποθεσία δεν είναι διαθέσιμη</string>
 </resources>

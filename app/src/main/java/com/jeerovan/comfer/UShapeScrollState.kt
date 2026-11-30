@@ -15,6 +15,7 @@ import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.round
+import kotlin.math.roundToLong
 import kotlin.math.sign
 
 /** An icon takes 20 logical units to move to the next position on the U-shaped path. */
@@ -31,6 +32,9 @@ private fun speedLimit(sensitivity: Float) = (1.5f + .5f * sensitivityValue(sens
 @Stable
 internal class UShapeScrollState(private val scope: CoroutineScope) {
     var offset by mutableFloatStateOf(0f)
+        private set
+    // Keep occurrence keys continuous while wrapping the float offset for precision.
+    var wrappedIconSteps by mutableLongStateOf(0L)
         private set
     private var motion: Job? = null
     private var dragging = false
@@ -109,7 +113,9 @@ internal class UShapeScrollState(private val scope: CoroutineScope) {
                 offset = start + distance * eased
             }
             val period = itemCount * U_SHAPE_ICON_STEP
-            offset = ((target % period) + period) % period
+            val wrapped = ((target % period) + period) % period
+            wrappedIconSteps += ((target.toDouble() - wrapped) / U_SHAPE_ICON_STEP).roundToLong()
+            offset = wrapped
         }
     }
 }

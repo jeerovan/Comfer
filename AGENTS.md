@@ -1,43 +1,17 @@
-# Active tracking: AI SDLC
+# Project tracking in Markdown
 
-- Use the configured AI SDLC MCP project `comfer`, canonical root
-  `/Volumes/JS/Repos/Comfer`, for active requirements and delivery state.
-  Current priority is release-58 issue investigation (`R58-REFRESH-01`,
-  `R58-FETCH`), scoped remediation (`R58-FIX-01`–`R58-FIX-09`) and version-59
-  release testing (`R59-LOCAL-TESTS`, `R59-PREPARE`).
-  The language-delivery follow-up now targets60: `R60-AAB` tracks the verified
-  local bundle and `R60-INTERNAL-TEST` tracks focused Play59-to60 checks on both
-  phones after owner upload. Preserve `R59-LANGUAGE-PACKAGING` and prior IDs.
-  The owner-requested modular Settings enhancement (`R59-SETTINGS`) is also a
-  prerequisite for the version-59 release build. Preserve every existing setting
-  while validating bottom-reachable categories, Back/recreation and locale layouts.
-  The corresponding issue
-  history attempt IDs remain `58-R02`–`58-R10`; target-version changes do not
-  rename attempts or establish production resolution. Sync remains future work.
-  Play listing scope is preserved.
-  On resume, verify `list_projects`, `project_status`, then focused
-  `get_context` for the active step and `PL-MIGRATION`. Use current opaque versions for
-  writes; repository JSON managed by the MCP service is authoritative.
-- Migrated scope: all of `PRD-PLAY-LISTING.md` and
-  `PLAN-PLAY-LISTING-IMPLEMENTATION.md`, retaining step IDs `PL-01`–`PL-06`.
-  Requirements are `PL-REQ-01`–`PL-REQ-06`. Preserve these Markdown documents as
-  historical snapshots; do not maintain a competing editable Play listing plan.
-  Historical completed rows are not current verification: reuse working code,
-  retain the evidence, and verify only the boundary needed for the next action.
-- Unmigrated scope: `PRD-SYNC.md`, release-58 PRD/plan (`R58-01`–`R58-04`), and
-  earlier release history. Preserve them and their unresolved requirements;
-  reconcile the relevant scope into AI SDLC before resuming it. Migration does
-  not establish release readiness or production resolution.
-- Keep detailed listing observations/artifacts in `play_listing.db` and
-  `store-listing/`; keep issue/release history in `play_reporting.db` as below.
-  Link evidence from AI SDLC rather than replacing either historical store.
-  Record source/test references, dependency gates and fixture limitations.
-  Begin verification before checks, retain nonsecret proof, and finish with
-  actual observations. Publication, activation and evaluation are distinct;
-  prepared v002 does not establish exposure or authorize publication.
-- If MCP is unavailable, disclose the failure and keep task-scoped fallback
-  updates explicitly pending reconciliation under the existing Markdown rules.
-  Never silently restore the archived plan as a competing authority.
+- For this repository, Markdown is authoritative for requirements, task status,
+  dependencies and next steps. Resume an active task from its feature PRD and
+  implementation plan. Update the same plan after verification. Use the existing
+  stable IDs and distinguish local, delivered-build and production evidence.
+- Resume production ANR work from [the release 62 investigation plan](PLAN-RELEASE-62-IMPLEMENTATION.md).
+  Use the canonical `play_reporting.db` for raw telemetry, historical decisions
+  and linked fix attempts. Link records from the plan.
+- Listing requirements and work live in [the listing PRD](PRD-PLAY-LISTING.md)
+  and [its plan](PLAN-PLAY-LISTING-IMPLEMENTATION.md). Keep asset observations
+  in `play_listing.db` and editable media in `store-listing/`.
+- [Sync](PRD-SYNC.md) remains future work. Preserve prior release plans and
+  the evidence tied to their original artifacts.
 
 # Implementation answers
 
@@ -48,7 +22,7 @@
 
 # Issue and release history
 
-- Current investigation: `R60-INVESTIGATE-01` covers the version-60 Honor Gallery
+- Historical investigation `R60-INVESTIGATE-01` covers the version-60 Honor Gallery
   click crash and bitmap/clock ANR leads. Preserve `58-R05` and its original
   allocation-cleanup acceptance; a sampled ANR in that path is not proof the
   earlier fix failed. Production causal verification remains separate.
@@ -67,31 +41,14 @@
   import-snapshot and issue-state revision tables; do not create full database
   copies for routine updates. Preserve unique historical rows before removing
   duplicate copies. Do not infer production resolution from local test passes.
-- Current release target: **62**. `R62-AAB` tracks the signed internal-testing
-  bundle including clock-cache mitigation `60-R11`; `R62-INTERNAL-TEST` tracks
-  owner testing after upload. `ANR-CLOCK-PRODUCTION` remains open for production
-  effectiveness. Preserve `R61-AAB` and its original artifact without this fix.
-  Preserve version60 and earlier evidence
-  with its original artifact scope; a metadata bump does not rerun those tests.
-  Keep the fix register in `play_reporting.db`
-  (`record:release59-fix-register`), appending revisions with target version,
-  stable attempt IDs, issue links, source/test references and validation state.
-  Preserve existing `58-Rxx` IDs and historical evidence. Planned validation is
-  the regular production-package release build delivered through Play Internal
-  testing on Redmi, including in-place 58-to-59 upgrade and affected journeys.
-  Track local checks, delivered-build validation and production follow-up
-  separately; do not mark production resolution from local/internal-test passes.
-- Version 60 follows the supported-language delivery defect found in Play59.
-  Preserve the existing register and stable IDs; append target-version60 revisions.
-  Owner direction: verify the language fix before building60 for owner upload.
-  Use focused language packaging, offline picker, fallback and affected navigation
-  regressions; retain unchanged earlier release evidence with its original scope.
-  After owner upload, test the Play-delivered59-to60 update on both Redmi and
-  Samsung, preserving data and running only relevant language/upgrade journeys.
-  Local bundle checks do not complete this separate Play-delivery gate.
-- Finish the evidence-backed issue fixes/review and required release testing
-  before building or uploading the version 59 internal-testing candidate.
-  Keep unresolved evidence gaps explicit; development test APKs are separate.
+- Production version 62 includes clock mitigation `60-R11`; its production
+  effectiveness remains open under `ANR-CLOCK-PRODUCTION`. Keep `R61-AAB`,
+  `R62-AAB` and `R62-INTERNAL-TEST` tied to their respective artifacts.
+- Append new attempts to `record:release59-fix-register` in the issue database.
+  Preserve the original IDs and evidence for `R58-FETCH`, `R58-REFRESH-01`,
+  `R58-FIX-01`–`R58-FIX-09` (attempts `58-R02`–`58-R10`), version 59 Settings,
+  local/release testing, and the version 59 language packaging follow-up verified
+  on version 60. Use the original release records when investigating recurrence.
 
 # Project regression testing
 
@@ -101,7 +58,7 @@
   Record the final state and preserve useful test data; this does not expand
   Samsung permissions or authorize release promotion.
 
-- Current owner direction (2026-11-10): use only the Xiaomi Redmi for device
+- Release-58 owner direction (2026-11-10): use only the Xiaomi Redmi for device
   testing while fixing release-58 issues; do not test on Samsung or emulators.
   Reconfirm its ADB identity each session (observed Redmi 7, API 29, `71a3063`).
   Preserve regular app data and use the isolated `notificationTest` variant.

@@ -30,3 +30,8 @@ Acceptance requires the saved baseline, real available performance data,
 validated reviewable version 2 artifacts, tested collection/evaluation tooling,
 and the installed skill. Live publication is a separate concrete action after
 the prepared candidate is reviewable; no experiment or schedule is implied.
+
+
+## Requirement IDs
+
+PL-REQ-01 covers the baseline, PL-REQ-02 research, PL-REQ-03 candidate assets and copy, PL-REQ-04 collection and comparison, and PL-REQ-05 the reusable skill. PL-REQ-06 covers disclosure review, verified publication and exposure evaluation. Its three acceptance steps are tracked in the [listing plan](PLAN-PLAY-LISTING-IMPLEMENTATION.md).

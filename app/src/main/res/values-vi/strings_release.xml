@@ -341,4 +341,6 @@
     <string name="ui_error_reading_logs">Không thể đọc tập tin ghi.</string>
     <string name="guide_android_back">Nút Quay lại của Android</string>
     <string name="guide_last_refresh_label">Cập nhật thành công cuối cùng</string>
+    <string name="weather_enable_location">Bật vị trí</string>
+    <string name="weather_location_unavailable">Không xác định được vị trí</string>
 </resources>

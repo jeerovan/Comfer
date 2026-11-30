@@ -341,4 +341,6 @@
     <string name="notification_rule_outcome_unavailable">Tak dapat menghapus notifikasi</string>
     <string name="ui_app_launch_restricted">Tak bisa membuka aplikasi. Periksa pembatasan peluncuran aplikasi di pengaturan telepon Anda.</string>
     <string name="backup_error_access">Akses ditolak. Pilih berkas atau folder lagi dan izinkan akses.</string>
+    <string name="weather_enable_location">Aktifkan lokasi</string>
+    <string name="weather_location_unavailable">Lokasi tidak tersedia</string>
 </resources>

@@ -362,4 +362,6 @@
     <string name="title_glass_effect">Glass effect</string>
     <string name="widget_resize_height">Resize %1$s height</string>
     <string name="widget_reset_height">Reset height</string>
+    <string name="weather_enable_location">Turn on location</string>
+    <string name="weather_location_unavailable">Location unavailable</string>
 </resources>

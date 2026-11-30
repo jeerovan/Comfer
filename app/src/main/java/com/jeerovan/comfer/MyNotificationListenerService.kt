@@ -1,7 +1,9 @@
 package com.jeerovan.comfer
 
+import android.content.Context
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import com.jeerovan.comfer.notifications.ListenerHealth
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -19,6 +21,8 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 @OptIn(FlowPreview::class)
@@ -59,12 +63,29 @@ class MyNotificationListenerService : NotificationListenerService() {
         val snapshot = mutableSnapshot.asStateFlow()
         @Volatile private var connectedService: MyNotificationListenerService? = null
 
-        fun hasAccess(context: android.content.Context): Boolean {
+        @androidx.annotation.WorkerThread
+        fun hasAccess(context: Context): Boolean {
             val expected = android.content.ComponentName(context, MyNotificationListenerService::class.java)
             if (android.os.Build.VERSION.SDK_INT >= 27) return context.getSystemService(android.app.NotificationManager::class.java)
                 .isNotificationListenerAccessGranted(expected)
             return android.provider.Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners")
                 ?.split(':')?.any { android.content.ComponentName.unflattenFromString(it) == expected } == true
+        }
+
+        // Access reads are serialized so a slow earlier reply cannot undo a newer one.
+        // Listener callbacks and all consumers of this suspend function run on Main.
+        private val accessReads = Mutex()
+        private var listenerEpoch = 0L
+
+        @androidx.annotation.MainThread
+        internal suspend fun readAccess(context: Context): Boolean = accessReads.withLock {
+            var epoch: Long
+            var granted: Boolean
+            do {
+                epoch = listenerEpoch
+                granted = withContext(Dispatchers.IO) { hasAccess(context) }
+            } while (epoch != listenerEpoch)
+            granted
         }
 
         private val recoveryScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -74,7 +95,7 @@ class MyNotificationListenerService : NotificationListenerService() {
         fun refresh(context: android.content.Context, force: Boolean = false) {
             val app = context.applicationContext
             recoveryScope.launch {
-                if (!hasAccess(app)) {
+                if (!readAccess(app)) {
                     recoveryJob?.cancel()
                     _activeNotifications.value = emptyList()
                     mutableSnapshot.update { it.copy(items = emptyList(), health = com.jeerovan.comfer.notifications.ListenerHealth.ACCESS_NEEDED) }
@@ -98,7 +119,7 @@ class MyNotificationListenerService : NotificationListenerService() {
                         requestRebind(component)
                         repeat(20) {
                             delay(250)
-                            if (!hasAccess(app)) {
+                            if (!readAccess(app)) {
                                 mutableSnapshot.update { it.copy(items = emptyList(), health = com.jeerovan.comfer.notifications.ListenerHealth.ACCESS_NEEDED) }
                                 return@recovery
                             }
@@ -120,7 +141,7 @@ class MyNotificationListenerService : NotificationListenerService() {
                         }
                         repeat(80) {
                             delay(250)
-                            if (!hasAccess(app)) {
+                            if (!readAccess(app)) {
                                 mutableSnapshot.update { it.copy(items = emptyList(), health = com.jeerovan.comfer.notifications.ListenerHealth.ACCESS_NEEDED) }
                                 return@recovery
                             }
@@ -128,8 +149,11 @@ class MyNotificationListenerService : NotificationListenerService() {
                         }
                     } catch (cancelled: CancellationException) { throw cancelled }
                     catch (_: Exception) { /* Report a recoverable state, never a healthy empty inbox. */ }
-                    mutableSnapshot.update { it.copy(items = emptyList(), health = if (hasAccess(app))
-                        com.jeerovan.comfer.notifications.ListenerHealth.RECOVERY_NEEDED else com.jeerovan.comfer.notifications.ListenerHealth.ACCESS_NEEDED) }
+                    val granted = readAccess(app)
+                    mutableSnapshot.update {
+                        if (granted && it.health == ListenerHealth.CONNECTED && connectedService != null) it
+                        else it.copy(items = emptyList(), health = if (granted) ListenerHealth.RECOVERY_NEEDED else ListenerHealth.ACCESS_NEEDED)
+                    }
                 }
             }
         }
@@ -185,6 +209,7 @@ class MyNotificationListenerService : NotificationListenerService() {
 
     override fun onListenerConnected() {
         super.onListenerConnected()
+        listenerEpoch++
         connectionGeneration++
         connectionId = java.util.UUID.randomUUID().toString()
         connected = true
@@ -408,30 +433,41 @@ class MyNotificationListenerService : NotificationListenerService() {
         } catch (_: Exception) { "failed" }
     }
 
-    override fun onListenerDisconnected() {
+    private fun clearConnection(): Boolean {
         connectionGeneration++
         connected = false
         val ownsSnapshot = connectedService == null || connectedService === this
+        if (ownsSnapshot) listenerEpoch++
         if (connectedService === this) connectedService = null
         synchronized(lock) {
-            if (ownsSnapshot) _activeNotifications.value = emptyList()
-            handles.clear(); actionIdentities.clear(); ledger.reconcile(emptyList())
-            if (ownsSnapshot) mutableSnapshot.value = mutableSnapshot.value.copy(items = emptyList(), health = if (hasAccess(this)) com.jeerovan.comfer.notifications.ListenerHealth.RECONNECTING else com.jeerovan.comfer.notifications.ListenerHealth.ACCESS_NEEDED)
+            handles.clear()
+            actionIdentities.clear()
+            ledger.reconcile(emptyList())
+            if (ownsSnapshot) {
+                _activeNotifications.value = emptyList()
+                mutableSnapshot.update { it.copy(items = emptyList(), health = ListenerHealth.RECONNECTING) }
+            }
         }
+        return ownsSnapshot
+    }
+
+    override fun onListenerDisconnected() {
+        clearConnection()
         syncCoordinator.stop(); periodicJob?.cancel()
         super.onListenerDisconnected()
         refresh(this)
     }
 
     override fun onDestroy() {
-        connectionGeneration++
-        connected = false
-        val ownsSnapshot = connectedService == null || connectedService === this
-        if (connectedService === this) connectedService = null
-        synchronized(lock) {
-            handles.clear(); actionIdentities.clear(); ledger.reconcile(emptyList())
-            if (ownsSnapshot) _activeNotifications.value = emptyList()
-            if (ownsSnapshot) mutableSnapshot.value = mutableSnapshot.value.copy(items = emptyList(), health = if (hasAccess(this)) com.jeerovan.comfer.notifications.ListenerHealth.RECONNECTING else com.jeerovan.comfer.notifications.ListenerHealth.ACCESS_NEEDED)
+        if (clearConnection()) {
+            val epoch = listenerEpoch
+            val app = applicationContext
+            recoveryScope.launch {
+                val granted = readAccess(app)
+                if (!granted && listenerEpoch == epoch) {
+                    mutableSnapshot.update { it.copy(items = emptyList(), health = ListenerHealth.ACCESS_NEEDED) }
+                }
+            }
         }
         serviceScope.cancel(); events.close()
         super.onDestroy()

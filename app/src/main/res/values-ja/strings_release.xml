@@ -341,4 +341,6 @@
     <string name="notification_rule_outcome_unavailable">通知を削除できませんでした</string>
     <string name="ui_app_launch_restricted">アプリケーションを開けませんでした。 携帯電話の設定でアプリケーション起動制限をチェックしてください。</string>
     <string name="backup_error_access">アクセス拒否 ファイルまたはフォルダを再選択してアクセスを許可します。</string>
+    <string name="weather_enable_location">位置情報をオンにする</string>
+    <string name="weather_location_unavailable">現在地を取得できません</string>
 </resources>

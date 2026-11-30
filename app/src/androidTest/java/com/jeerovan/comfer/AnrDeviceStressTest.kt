@@ -13,6 +13,9 @@ import android.widget.LinearLayout
 import android.widget.RemoteViews
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatDelegate
+import androidx.lifecycle.ViewModelProvider
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.runBlocking
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
@@ -73,6 +76,69 @@ class AnrDeviceStressTest {
         } finally {
             previous.forEach { (key, value) -> PreferenceManager.setString(context, key, value) }
             changeLanguage(oldLocale)
+        }
+    }
+
+    @Test(timeout = 90_000)
+    fun slowWallpaperPowerCheckAllowsHomeToResumeWithItsSavedImage() {
+        isolated()
+        await("startup ready before setting the fixture wallpaper") { StartupCoordinator.isReady }
+        val keys = HomeGuideStep.entries.map { it.preferenceKey } + PreferenceManager.FEEDBACK_DIALOG
+        val photoSettings = listOf(PreferenceManager.MONOCHROME, PreferenceManager.BATTERY_SAVER_MODE,
+            PreferenceManager.AUTO_WALLPAPER, PreferenceManager.PREF_BACKGROUND_IMAGE)
+        val saved = (keys + photoSettings).associateWith { PreferenceManager.getString(context, it, null) }
+        val image = java.io.File.createTempFile("home-stop", ".png", context.cacheDir)
+        val release = CountDownLatch(1)
+        try {
+            val bitmap = android.graphics.Bitmap.createBitmap(8, 8, android.graphics.Bitmap.Config.ARGB_8888)
+            image.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+            bitmap.recycle()
+            keys.forEach { PreferenceManager.setBoolean(context, it, true) }
+            PreferenceManager.setMonochrome(context, false)
+            PreferenceManager.setBatterySaver(context, false)
+            PreferenceManager.setAutoWallpapers(context, false)
+            val path = image.absolutePath
+            PreferenceManager.setBackgroundImagePath(context, path)
+            assertEquals("Local photo is the effective saved wallpaper", path, PreferenceManager.getBackgroundImagePath(context))
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                lateinit var model: MainViewModel
+                scenario.onActivity { model = ViewModelProvider(it)[MainViewModel::class.java] }
+                await("saved wallpaper loaded") { model.uiState.value.imagePath == path }
+                scenario.moveToState(Lifecycle.State.CREATED)
+                await("interactive stop releases the in-memory path") { model.uiState.value.imagePath == null }
+
+                val entered = CountDownLatch(1)
+                val onMain = AtomicBoolean(true)
+                lateinit var pending: Job
+                instrumentation.runOnMainSync {
+                    pending = model.unloadWallpaperIfInteractive {
+                        onMain.set(Looper.myLooper() == Looper.getMainLooper())
+                        entered.countDown()
+                        if (!onMain.get()) check(release.await(20, TimeUnit.SECONDS))
+                        true
+                    }
+                }
+                assertTrue(entered.await(5, TimeUnit.SECONDS))
+                assertFalse("Wallpaper power query blocked the main thread", onMain.get())
+                scenario.moveToState(Lifecycle.State.RESUMED)
+                await("Home restores the saved wallpaper while power service is busy") { model.uiState.value.imagePath == path }
+                release.countDown()
+                runBlocking { pending.join() }
+                assertEquals("Late stop response cleared the resumed wallpaper", path, model.uiState.value.imagePath)
+                for (readPower in listOf<() -> Boolean>({ false }, { throw IllegalStateException("service unavailable") })) {
+                    instrumentation.runOnMainSync { pending = model.unloadWallpaperIfInteractive(readPower) }
+                    runBlocking { pending.join() }
+                    assertEquals("An off or unavailable display must retain the path", path, model.uiState.value.imagePath)
+                }
+                scenario.recreate()
+                scenario.onActivity { model = ViewModelProvider(it)[MainViewModel::class.java] }
+                await("wallpaper available after recreation") { model.uiState.value.imagePath == path }
+                assertEquals(path, PreferenceManager.getBackgroundImagePath(context))
+            }
+        } finally {
+            release.countDown()
+            saved.forEach { (key, value) -> PreferenceManager.setString(context, key, value) }
+            image.delete()
         }
     }
 

@@ -341,4 +341,6 @@
     <string name="ui_error_reading_logs">មិន​អាច​អាន​ឯកសារ​កំណត់ហេតុ   ។</string>
     <string name="guide_android_back">ប៊ូតុង​ថយក្រោយ​របស់ Android</string>
     <string name="guide_last_refresh_label">ធ្វើ​ឲ្យ​ស្រស់​ដោយ​ជោគជ័យ​ចុងក្រោយ</string>
+    <string name="weather_enable_location">បើកទីតាំង</string>
+    <string name="weather_location_unavailable">មិនអាចរកទីតាំងបាន</string>
 </resources>

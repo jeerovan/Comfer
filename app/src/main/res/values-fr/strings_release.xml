@@ -341,4 +341,6 @@
     <string name="notification_rule_outcome_unavailable">Impossible de supprimer la notification</string>
     <string name="ui_app_launch_restricted">Impossible d\'ouvrir l\'application. Vérifiez les restrictions de lancement d\'application dans les paramètres de votre téléphone.</string>
     <string name="backup_error_access">L\'accès a été refusé. Sélectionnez à nouveau le fichier ou le dossier et autorisez l\'accès.</string>
+    <string name="weather_enable_location">Activer la localisation</string>
+    <string name="weather_location_unavailable">Position indisponible</string>
 </resources>

@@ -702,19 +702,16 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private val weatherLocationWrites = Dispatchers.IO.limitedParallelism(1)
+
     fun setWeatherCoordinates(latitude: Double, longitude: Double) {
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(weatherLocationWrites) {
+            val current = _uiState.value
+            if (current.weatherLatitude == latitude && current.weatherLongitude == longitude) return@launch
             PreferenceManager.setString(getApplication(), WEATHER_LATITUDE, latitude.toString())
             PreferenceManager.setString(getApplication(), WEATHER_LONGITUDE, longitude.toString())
+            _uiState.update { it.copy(weatherLatitude = latitude, weatherLongitude = longitude) }
             WallpaperScheduler.request(getApplication(), refresh = true)
-            withContext(Dispatchers.Main) {
-                _uiState.update {
-                    it.copy(
-                        weatherLatitude = latitude,
-                        weatherLongitude = longitude,
-                    )
-                }
-            }
         }
     }
 

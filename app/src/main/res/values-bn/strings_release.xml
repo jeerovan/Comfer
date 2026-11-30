@@ -341,4 +341,6 @@
     <string name="notification_rule_outcome_unavailable">নোটিফিকেশন অপসারণ করা যায়নি</string>
     <string name="ui_app_launch_restricted">অ্যাপলিকেশনটি খোলা যায়নি। আপনার ফোনের সেটিংস-এ অ্যাপ চালু করার ক্ষেত্রে নিষেধাজ্ঞা পরীক্ষা করুন।</string>
     <string name="backup_error_access">অনুমতি প্রত্যাখ্যাত হয়েছে। ফাইল অথবা ফোল্ডারটি আবার বেছে নিন এবং ব্যবহার অনুমোদন করুন।</string>
+    <string name="weather_enable_location">লোকেশন চালু করুন</string>
+    <string name="weather_location_unavailable">লোকেশন পাওয়া যাচ্ছে না</string>
 </resources>

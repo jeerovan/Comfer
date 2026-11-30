@@ -243,8 +243,12 @@ fun NotificationInbox(onBack: () -> Unit, initialApp: String? = null, initialCon
     var bulkConfirm by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("") }
-    var access by remember { mutableStateOf(MyNotificationListenerService.hasAccess(context)) }
-    LaunchedEffect(Unit) { while (true) { delay(1000); access = MyNotificationListenerService.hasAccess(context) } }
+    val access by produceState<Boolean?>(null, context) {
+        while (true) {
+            value = MyNotificationListenerService.readAccess(context)
+            delay(1000)
+        }
+    }
     val selected = snapshot.items.firstOrNull { it.key == selectedKey && it.revision == selectedRevision && selectedSession == snapshot.sessionId && snapshot.health == ListenerHealth.CONNECTED }
     fun clearSelection() { savedSelections = emptyList(); savedDeleteConfirm = false; selections = emptyMap(); selectedKey = null; actionsVisible = false; bulkConfirm = false }
     LaunchedEffect(snapshot, selectedKey) {
@@ -402,7 +406,7 @@ fun NotificationInbox(onBack: () -> Unit, initialApp: String? = null, initialCon
                 LazyColumn(Modifier.fillMaxSize().nestedScroll(reach).testTag("notification-inbox-list"), state = listState,
                     contentPadding = PaddingValues(top = reachTop),
                     verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    item { if (!access || snapshot.health != ListenerHealth.CONNECTED) Text(stringResource(if (!access) R.string.notification_access_needed else if (snapshot.health == ListenerHealth.RESTRICTED) R.string.notification_restricted else if (snapshot.health == ListenerHealth.RECOVERY_NEEDED) R.string.notification_recovery_needed else R.string.notification_reconnecting), style = MaterialTheme.typography.bodySmall) }
+                    item { if (access == false || snapshot.health != ListenerHealth.CONNECTED) Text(stringResource(if (access == false) R.string.notification_access_needed else if (snapshot.health == ListenerHealth.RESTRICTED) R.string.notification_restricted else if (snapshot.health == ListenerHealth.RECOVERY_NEEDED) R.string.notification_recovery_needed else R.string.notification_reconnecting), style = MaterialTheme.typography.bodySmall) }
                     item { if (snapshot.reconciliationNeeded) Text(stringResource(R.string.notification_reconciling), style = MaterialTheme.typography.bodySmall) }
                     item { if (recoveryNeeded) Text(stringResource(R.string.notification_configuration_recovery), style = MaterialTheme.typography.bodySmall) }
                     item { if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.bodySmall) }
@@ -524,7 +528,7 @@ fun NotificationInbox(onBack: () -> Unit, initialApp: String? = null, initialCon
                                 })
                         }
                     } else {
-                        if (records.isEmpty() && access && snapshot.health == ListenerHealth.CONNECTED) item { Text(stringResource(R.string.notification_empty), modifier = Modifier.padding(12.dp)) }
+                        if (records.isEmpty() && access == true && snapshot.health == ListenerHealth.CONNECTED) item { Text(stringResource(R.string.notification_empty), modifier = Modifier.padding(12.dp)) }
                         items(displayRows, key = { it.key }) { row ->
                             Box(Modifier.animateItem(fadeInSpec = tween(200), placementSpec = tween(250), fadeOutSpec = tween(200))) {
                                 val item = row.notification
@@ -610,7 +614,7 @@ fun NotificationInbox(onBack: () -> Unit, initialApp: String? = null, initialCon
                 }
                 // Permission is authoritative even if a late listener update reports connected.
                 // Keep recovery actions outside the scrolling list so they remain reachable.
-                if ((!access || snapshot.health != ListenerHealth.CONNECTED) && !settings && !savedTab) {
+                if ((access == false || snapshot.health != ListenerHealth.CONNECTED) && !settings && !savedTab) {
                     FlowRow(Modifier.fillMaxWidth().testTag("notification-connection-actions")) {
                        TextButton(modifier = Modifier.weight(1f), onClick = { MyNotificationListenerService.refresh(context, force = true) }) { Text(stringResource(R.string.notification_refresh)) }
                        TextButton(modifier = Modifier.weight(1f), onClick = { runCatching { context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) } }) { Text(stringResource(R.string.notification_access_settings)) }

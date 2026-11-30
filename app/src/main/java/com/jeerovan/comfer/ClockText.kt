@@ -102,12 +102,16 @@ internal fun ClockText(
     val fontPx = with(density) { fontSize.toPx() }.coerceAtLeast(1f)
     val stretch = widgetHeightScale(heightScale)
     val reportStretchHeight = LocalWidgetStretchHeight.current
-    val colonGap = remember(fontPx, typeface, fontWeight) {
-        measureColonGap(Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            this.typeface = typeface
-            textSize = fontPx
-            isFakeBoldText = fontWeight.weight >= FontWeight.Bold.weight && !typeface.isBold
-        })
+    val measuredColonGap = remember(fontPx, typeface, fontWeight) {
+        // Only a stretched colon needs its glyph outline. Constraints can change
+        // the applied stretch at draw time, even when the requested height is fixed.
+        lazy {
+            measureColonGap(Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                this.typeface = typeface
+                textSize = fontPx
+                isFakeBoldText = fontWeight.weight >= FontWeight.Bold.weight && !typeface.isBold
+            })
+        }
     }
     val lines = remember(time, layoutId, fontPx, typeface, fontWeight, density, angle, radius) {
         val parts = time.split(':', limit = 2)
@@ -133,10 +137,11 @@ internal fun ClockText(
         lineGap * (lines.size - 1) + padding * 2
     // A squeezed colon can be taller than the digits because its gap stays unchanged.
     // Reserve its overhang rather than clipping either dot at large font sizes.
-    val colonInsets = remember(lines, colonGap, stretch, glass, density) {
+    val colonInsets = remember(lines, measuredColonGap, stretch, glass, density) {
         lines.map { line ->
             val glyph = line.geometry.glyphs.firstOrNull { it.cell.text == ":" }
-            if (stretch >= 1f || colonGap == null || glyph == null) 0f to 0f
+            val colonGap = if (stretch < 1f && glyph != null) measuredColonGap.value else null
+            if (colonGap == null || glyph == null) 0f to 0f
             else {
                 val ink = Rect().also { line.paint.getTextBounds(":", 0, 1, it) }
                 val bounds = clockGlyphBounds(glyph.copy(cell = glyph.cell.copy(width = ink.width().toFloat())),
@@ -213,7 +218,7 @@ internal fun ClockText(
                     val leading = (paragraph.size.width - paint.measureText(glyph.cell.text)) / 2f
                     canvas.save()
                     canvas.translate(glyph.x, glyph.y)
-                    drawWithFixedColonGap(canvas, colonGap.takeIf { glyph.cell.text == ":" }, applied, 0f, .65.dp.toPx()) {
+                    drawWithFixedColonGap(canvas, measuredColonGap.takeIf { glyph.cell.text == ":" }, applied, 0f, .65.dp.toPx()) {
                         drawText(paragraph, brush = if (outline) rim else fill,
                             topLeft = Offset(-glyph.cell.inkCenter - leading, -paragraph.firstBaseline),
                             shadow = if (outline) Shadow.None else textShadow,
@@ -254,7 +259,7 @@ internal fun ClockText(
                         setRotate(-glyph.angle)
                         preTranslate(-glyph.x, -glyph.y)
                     })
-                    drawWithFixedColonGap(canvas, colonGap.takeIf { glyph.cell.text == ":" }, applied,
+                    drawWithFixedColonGap(canvas, measuredColonGap.takeIf { glyph.cell.text == ":" }, applied,
                         glyph.angle, if (glass) .65.dp.toPx() else 0f) {
                         canvas.drawText(glyph.cell.text, -glyph.cell.inkCenter, 0f, paint)
                     }

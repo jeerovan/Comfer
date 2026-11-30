@@ -15,6 +15,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 const val saveCrashes = false
@@ -37,6 +39,11 @@ class ComferApp : Application(), ImageLoaderFactory, Configuration.Provider {
     // cold-start ANR source: the first-ever Room build + full migration could
     // exceed the input-dispatch timeout.
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    internal val holdHintAnimationsEnabled by lazy {
+        holdHintAnimationSettings(contentResolver).stateIn(
+            appScope, SharingStarted.WhileSubscribed(replayExpirationMillis = 0), null,
+        )
+    }
     private var initializationJob: Job? = null
 
     override fun onCreate() {

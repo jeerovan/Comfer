@@ -341,4 +341,6 @@
     <string name="ui_error_reading_logs">Não foi possível ler o arquivo de log.</string>
     <string name="guide_android_back">Botão Back do Android</string>
     <string name="guide_last_refresh_label">Última atualização bem-sucedida</string>
+    <string name="weather_enable_location">Ativar localização</string>
+    <string name="weather_location_unavailable">Localização indisponível</string>
 </resources>

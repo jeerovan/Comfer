@@ -9,6 +9,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -189,7 +190,13 @@ class HomeGlassWidgetsTest(private val direction: LayoutDirection) {
             off[i].recycle()
         }
         compose.runOnIdle { glass = true; transparent = true }
-        val hidden = capture("host")
+        // A full-screen UI Automation screenshot also includes Android's system bars.
+        // Check the complete app surface for any remaining fill or shadow.
+        val hidden = if (android.os.Build.VERSION.SDK_INT >= 26) {
+            compose.onNodeWithTag("host").captureToImage().asAndroidBitmap()
+        } else {
+            capture("host")
+        }
         val pixels = IntArray(hidden.width * hidden.height)
         hidden.getPixels(pixels, 0, hidden.width, 0, 0, hidden.width, hidden.height)
         assertTrue("Zero opacity hides all widget fills and shadows", pixels.all { it == 0xff142032.toInt() })
@@ -197,6 +204,7 @@ class HomeGlassWidgetsTest(private val direction: LayoutDirection) {
     }
 
     @Test fun batteryWarningsAndWeatherDetailsSurviveGlass() {
+        grantWeatherPermissionForTest()
         var battery by mutableStateOf(BatteryState(5, false))
         var temperature by mutableStateOf<Double?>(null)
         var icon by mutableStateOf(true)
@@ -238,7 +246,7 @@ class HomeGlassWidgetsTest(private val direction: LayoutDirection) {
         compose.onNodeWithText("-1%").assertDoesNotExist()
         compose.runOnIdle { battery = BatteryState(65, false); icon = true; percent = false }
         compose.onNodeWithText("65%").assertDoesNotExist()
-        compose.onNodeWithText("—°").assertIsDisplayed()
+        compose.onNodeWithContentDescription(context.getString(R.string.weather_waiting_for_location)).assertIsDisplayed()
         compose.runOnIdle { temperature = 27.0 }
         compose.onNodeWithText("81°").performClick()
         compose.onNodeWithText(context.getString(R.string.weather_details_title)).assertIsDisplayed()

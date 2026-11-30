@@ -341,4 +341,6 @@
     <string name="ui_error_reading_logs">लॉग फाइल वाचू शकले नाही.</string>
     <string name="guide_android_back">Android चे Back बटण</string>
     <string name="guide_last_refresh_label">शेवटचे यशस्वी पुन्हदाखलन</string>
+    <string name="weather_enable_location">स्थान सुरू करा</string>
+    <string name="weather_location_unavailable">स्थान उपलब्ध नाही</string>
 </resources>
