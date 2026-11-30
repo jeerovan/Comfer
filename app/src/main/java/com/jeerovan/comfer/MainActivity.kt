@@ -4,7 +4,6 @@ package com.jeerovan.comfer
 
 import android.Manifest
 import android.accessibilityservice.AccessibilityService
-import android.annotation.SuppressLint
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -2309,6 +2308,9 @@ fun QuickListOverlay(apps: List<AppInfo>,
         }
     }
     val haptic = LocalHapticFeedback.current
+    val openNotificationShade = key(activeFolderId, workspaceOpen, pendingModule) {
+        if (isHomeVisible() && !showWidgetSettings) rememberNotificationShadeSwipe(context) else ({})
+    }
     // Each Home surface owns its pending launch, including during animated navigation.
     val launchPattern = key(isHomeVisible(), showWidgetSettings, activeFolderId, workspaceOpen, pendingModule) {
         rememberPatternAppLaunch(
@@ -2549,20 +2551,7 @@ fun QuickListOverlay(apps: List<AppInfo>,
                                     }
                                     onSwipeUp()
                                 },
-                                onSwipeDown = {
-                                    try {
-                                        @SuppressLint("WrongConstant")
-                                        val statusBarService =
-                                            context.getSystemService("statusbar")
-                                        val statusBarManager =
-                                            Class.forName("android.app.StatusBarManager")
-                                        val method =
-                                            statusBarManager.getMethod("expandNotificationsPanel")
-                                        method.invoke(statusBarService)
-                                    } catch (e: Exception) {
-                                        e.printStackTrace()
-                                    }
-                                },
+                                onSwipeDown = openNotificationShade,
                                 onSwipeLeft = {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     val showWidget =

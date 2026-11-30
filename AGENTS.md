@@ -154,3 +154,8 @@
   exercise the requested interaction. Check returning from Home/Recents when a
   launcher freeze is reported. A successful build, install, or activity-start
   result alone does not establish that the app is usable.
+- After method tracing the regular Redmi launcher, run the manual-check helper
+  after the final trace to start a fresh process. On Redmi 7, two stopped traces
+  left fast drawer flings advancing only one icon. Restore the Recents service
+  if MIUI cleared a previously enabled grant, then swipe up from Home and
+  verify that a quick fling travels farther than a slow drag in both directions.
