@@ -4,6 +4,8 @@ import android.content.Context
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.jeerovan.comfer.notifications.ListenerHealth
+import com.jeerovan.comfer.notifications.NotificationItem
+import com.jeerovan.comfer.notifications.notificationRedactionPlaceholder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -161,18 +163,21 @@ class MyNotificationListenerService : NotificationListenerService() {
         suspend fun act(key: String, revision: Long, action: String, sessionId: String): String = withContext(Dispatchers.Main) {
             val service = connectedService ?: return@withContext "unavailable"
             if (action == "open") {
-                val candidate = service.historyOpenCandidate(key, revision, sessionId)
+                val candidate = service.actionRequests.withLock { service.historyOpenCandidate(key, revision, sessionId) }
                 if (candidate != null && !com.jeerovan.comfer.notifications.NotificationHistory.retainOpened(candidate)) return@withContext "history_failed"
             }
             val actionItem = synchronized(service.lock) { service.ledger.current(key, revision) }
-            var result = service.performAction(key, revision, action, sessionId)
-            if (action == "open" && result in setOf("requested", "app_open_requested") && actionItem != null &&
-                com.jeerovan.comfer.notifications.canManageNotification(actionItem, com.jeerovan.comfer.notifications.NotificationPreferences.state.value.protectedApps)) {
-                val dismissal = service.performAction(key, revision, "dismiss", sessionId)
-                if (dismissal !in setOf("requested", "removed")) result = "opened_dismiss_failed"
+            val result = service.actionRequests.withLock {
+                var outcome = service.performAction(key, revision, action, sessionId)
+                if (action == "open" && outcome in setOf("requested", "app_open_requested") && actionItem != null &&
+                    com.jeerovan.comfer.notifications.canManageNotification(actionItem, com.jeerovan.comfer.notifications.NotificationPreferences.state.value.protectedApps)) {
+                    val dismissal = service.performAction(key, revision, "dismiss", sessionId)
+                    if (dismissal !in setOf("requested", "removed")) outcome = "opened_dismiss_failed"
+                }
+                outcome
             }
-            if (action == "dismiss" && result == "requested") {
-                if (actionItem != null) com.jeerovan.comfer.notifications.NotificationHistory.dismissFromInbox(com.jeerovan.comfer.notifications.savedNotificationId(actionItem))
+            if (action == "dismiss" && result == "requested" && actionItem != null) {
+                com.jeerovan.comfer.notifications.NotificationHistory.dismissFromInbox(com.jeerovan.comfer.notifications.savedNotificationId(actionItem))
             }
             result
         }
@@ -182,19 +187,24 @@ class MyNotificationListenerService : NotificationListenerService() {
     private val ledger = com.jeerovan.comfer.notifications.NotificationLedger()
     private val handles = linkedMapOf<String, StatusBarNotification>()
     private val lock = Any()
+    // Serialize rule and inbox actions without making Main wait on the rule’s Android reads.
+    private val actionRequests = Mutex()
     private data class ActionIdentity(val content: android.app.PendingIntent?, val delete: android.app.PendingIntent?, val actions: List<List<Any?>>?)
     private val actionIdentities = mutableMapOf<String, Pair<ActionIdentity, Long>>()
     private var nextActionIdentity = 0L
     @Volatile private var connectionId = ""
-    private fun actionIdentity(sbn: StatusBarNotification): Long {
-        val notification = sbn.notification
-        val identity = ActionIdentity(notification.contentIntent, notification.deleteIntent,
-            notification.actions?.map { listOf(it.title?.toString(), it.actionIntent, it.remoteInputs?.map { input -> input.resultKey }) })
-        val old = actionIdentities[sbn.key]
-        if (old?.first == identity) return old.second
+    private data class PreparedNotification(val sbn: StatusBarNotification, val content: NotificationItem, val actions: ActionIdentity)
+
+    // Called with lock held. Token changes are committed in the same order as ledger updates.
+    private fun resolveActions(prepared: PreparedNotification): NotificationItem {
+        val key = prepared.sbn.key
+        val previous = actionIdentities[key]
+        if (previous != null && previous.first == prepared.actions) {
+            return prepared.content.copy(actionSignature = previous.second)
+        }
         val token = ++nextActionIdentity
-        actionIdentities[sbn.key] = identity to token
-        return token
+        actionIdentities[key] = prepared.actions to token
+        return prepared.content.copy(actionSignature = token)
     }
     private data class Event(val generation: Long, val posted: StatusBarNotification? = null, val removed: String? = null, val configGeneration: Long = com.jeerovan.comfer.notifications.NotificationPreferences.state.value.generation)
     private val events = kotlinx.coroutines.channels.Channel<Event>(256)
@@ -222,52 +232,35 @@ class MyNotificationListenerService : NotificationListenerService() {
         if (consumer == null) consumer = serviceScope.launch {
             for (event in events) {
                 try {
-                    if (!connected || event.generation != connectionGeneration) continue
-                    if (event.posted == null && event.removed == null) {
-                        val traceCookie = PerformanceTrace.notificationSyncStarted()
-                        PerformanceTrace.beginAsync("notificationSync", traceCookie)
-                        try {
-                        val live = getActiveNotifications()?.toList() ?: throw IllegalStateException("Notification listener snapshot unavailable")
-                        synchronized(lock) {
-                            if (!connected || event.generation != connectionGeneration) return@synchronized
-                            handles.clear(); live.forEach { handles[it.key] = it }
-                            actionIdentities.keys.retainAll(handles.keys)
-                            ledger.reconcile(live.map(::normalize))
-                            overflow = false
-                            dirty = false
-                            lastSyncElapsed = android.os.SystemClock.elapsedRealtime()
-                            publish(System.currentTimeMillis())
+                    if (!isCurrent(event)) continue
+                    when {
+                        event.posted != null -> processPosted(event, event.posted)
+                        event.removed != null -> synchronized(lock) {
+                            if (isCurrent(event)) {
+                                handles.remove(event.removed)
+                                actionIdentities.remove(event.removed)
+                                ledger.remove(event.removed)
+                                dirty = true
+                            }
                         }
-                        } finally {
-                            PerformanceTrace.endAsync("notificationSync", traceCookie)
-                            PerformanceTrace.notificationSyncFinished()
-                        }
-                    } else synchronized(lock) {
-                        if (!connected || event.generation != connectionGeneration) return@synchronized
-                        event.posted?.let {
-                            handles[it.key] = it
-                            val item = normalize(it)
-                            ledger.put(item)
-                            com.jeerovan.comfer.notifications.NotificationHistory.offer(item,
-                                it.notification.visibility != android.app.Notification.VISIBILITY_SECRET &&
-                                    !getSystemService(android.app.KeyguardManager::class.java).isDeviceLocked)
-                            applyContentRules(item, event.configGeneration)
-                        }
-                        event.removed?.let { handles.remove(it); actionIdentities.remove(it); ledger.remove(it) }
-                        dirty = true
-                        // Capture revisions immediately; publish a reconciled UI snapshot after
-                        // the existing debounce so a burst does not sort/recompose per callback.
+                        else -> reconcile(event)
                     }
                 } catch (e: CancellationException) { throw e }
-                catch (_: SecurityException) {
-                    mutableSnapshot.value = mutableSnapshot.value.copy(items = emptyList(), health = com.jeerovan.comfer.notifications.ListenerHealth.RESTRICTED)
-                    _activeNotifications.value = emptyList()
-                }
-                catch (_: Exception) {
-                    val wasHealthy = snapshot.value.health == com.jeerovan.comfer.notifications.ListenerHealth.CONNECTED
-                    mutableSnapshot.update { it.copy(items = emptyList(), health = if (it.health == com.jeerovan.comfer.notifications.ListenerHealth.RECOVERY_NEEDED) it.health else com.jeerovan.comfer.notifications.ListenerHealth.RECONNECTING) }
-                    _activeNotifications.value = emptyList()
-                    if (wasHealthy) refresh(this@MyNotificationListenerService)
+                catch (e: Exception) {
+                    synchronized(lock) {
+                        if (!isCurrent(event)) return@synchronized
+                        val wasHealthy = snapshot.value.health == ListenerHealth.CONNECTED
+                        mutableSnapshot.update {
+                            val health = when {
+                                e is SecurityException -> ListenerHealth.RESTRICTED
+                                it.health == ListenerHealth.RECOVERY_NEEDED -> it.health
+                                else -> ListenerHealth.RECONNECTING
+                            }
+                            it.copy(items = emptyList(), health = health)
+                        }
+                        _activeNotifications.value = emptyList()
+                        if (e !is SecurityException && wasHealthy) refresh(this@MyNotificationListenerService)
+                    }
                 }
             }
         }
@@ -302,19 +295,66 @@ class MyNotificationListenerService : NotificationListenerService() {
         mutableSnapshot.update { it.copy(reconciliationNeeded = true) }
     }
 
-    private fun normalize(sbn: StatusBarNotification): com.jeerovan.comfer.notifications.NotificationItem =
-        runCatching { normalizeContent(sbn) }.getOrElse {
-            // One unsupported extras payload must not prevent other apps from being viewed.
-            com.jeerovan.comfer.notifications.NotificationItem(
-                sbn.key, sbn.packageName, sbn.user.hashCode(), "", "", sbn.postTime, sbn.groupKey,
-                sbn.notification.flags and android.app.Notification.FLAG_GROUP_SUMMARY != 0,
-                clearable = false, protected = true,
-                actionSignature = actionIdentity(sbn),
-                hasContentIntent = sbn.notification.contentIntent != null,
-            )
-        }
+    private fun isCurrent(event: Event) = connected && event.generation == connectionGeneration && connectedService === this
 
-    private fun normalizeContent(sbn: StatusBarNotification): com.jeerovan.comfer.notifications.NotificationItem {
+    private fun reconcile(event: Event) {
+        val cookie = PerformanceTrace.notificationSyncStarted()
+        PerformanceTrace.beginAsync("notificationSync", cookie)
+        try {
+            val live = getActiveNotifications() ?: throw IllegalStateException("Notification listener snapshot unavailable")
+            val placeholder = if (live.isEmpty()) null else notificationRedactionPlaceholder(this)
+            val prepared = live.map {
+                if (!isCurrent(event)) return
+                prepare(it, placeholder)
+            }
+            synchronized(lock) {
+                if (!isCurrent(event)) return
+                handles.clear()
+                live.forEach { handles[it.key] = it }
+                actionIdentities.keys.retainAll(handles.keys)
+                ledger.reconcile(prepared.map(::resolveActions))
+                overflow = false
+                dirty = false
+                lastSyncElapsed = android.os.SystemClock.elapsedRealtime()
+                publish(System.currentTimeMillis())
+            }
+        } finally {
+            PerformanceTrace.endAsync("notificationSync", cookie)
+            PerformanceTrace.notificationSyncFinished()
+        }
+    }
+
+    private suspend fun processPosted(event: Event, sbn: StatusBarNotification) {
+        val prepared = prepare(sbn)
+        val item = synchronized(lock) {
+            if (!isCurrent(event)) return
+            handles[sbn.key] = sbn
+            resolveActions(prepared).also {
+                ledger.put(it)
+                dirty = true
+            }
+        }
+        val canCapture = sbn.notification.visibility != android.app.Notification.VISIBILITY_SECRET &&
+            !getSystemService(android.app.KeyguardManager::class.java).isDeviceLocked
+        if (!isCurrent(event)) return
+        com.jeerovan.comfer.notifications.NotificationHistory.offer(item, canCapture)
+        applyContentRules(item, event)
+    }
+
+    private fun prepare(sbn: StatusBarNotification, placeholder: String? = notificationRedactionPlaceholder(this)): PreparedNotification {
+        val n = sbn.notification
+        val actions = ActionIdentity(n.contentIntent, n.deleteIntent,
+            n.actions?.map { listOf(it.title?.toString(), it.actionIntent, it.remoteInputs?.map { input -> input.resultKey }) })
+        val item = runCatching { normalizeContent(sbn, placeholder) }.getOrElse {
+            // One unsupported extras payload must not prevent other apps from being viewed.
+            NotificationItem(sbn.key, sbn.packageName, sbn.user.hashCode(), "", "", sbn.postTime, sbn.groupKey,
+                n.flags and android.app.Notification.FLAG_GROUP_SUMMARY != 0,
+                clearable = false, protected = true, hasContentIntent = n.contentIntent != null)
+        }
+        return PreparedNotification(sbn, item, actions)
+    }
+
+    private fun normalizeContent(sbn: StatusBarNotification, placeholder: String?): NotificationItem {
         val notification = sbn.notification
         val extras = notification.extras
         val rawTitle = extras?.getCharSequence(android.app.Notification.EXTRA_TITLE)?.toString().orEmpty()
@@ -335,15 +375,14 @@ class MyNotificationListenerService : NotificationListenerService() {
             sbn.key, sbn.packageName, sbn.user.hashCode(), title, body.take(8192), sbn.postTime,
             sbn.groupKey, notification.flags and android.app.Notification.FLAG_GROUP_SUMMARY != 0,
             sbn.isClearable, protected,
-            actionSignature = actionIdentity(sbn),
             channelId = if (android.os.Build.VERSION.SDK_INT >= 26) notification.channelId else null,
             progress = extras?.getInt(android.app.Notification.EXTRA_PROGRESS, 0) ?: 0,
             progressMax = extras?.getInt(android.app.Notification.EXTRA_PROGRESS_MAX, 0) ?: 0,
             progressIndeterminate = extras?.getBoolean(android.app.Notification.EXTRA_PROGRESS_INDETERMINATE, false) ?: false,
             hasContentIntent = notification.contentIntent != null,
-            previewAvailable = com.jeerovan.comfer.notifications.hasNotificationPreview(title, body, com.jeerovan.comfer.notifications.notificationRedactionPlaceholder(this)) &&
+            previewAvailable = com.jeerovan.comfer.notifications.hasNotificationPreview(title, body, placeholder) &&
                 (extras?.getCharSequence(android.app.Notification.EXTRA_TEXT)?.toString().orEmpty().let { deliveredText ->
-                    deliveredText.isBlank() || com.jeerovan.comfer.notifications.hasNotificationPreview(title, deliveredText, com.jeerovan.comfer.notifications.notificationRedactionPlaceholder(this))
+                    deliveredText.isBlank() || com.jeerovan.comfer.notifications.hasNotificationPreview(title, deliveredText, placeholder)
                 }),
             contentComplete = rawTitle.length <= 2048 && body.length <= 8192 && notification.visibility != android.app.Notification.VISIBILITY_SECRET &&
                 !getSystemService(android.app.KeyguardManager::class.java).isDeviceLocked,
@@ -362,9 +401,9 @@ class MyNotificationListenerService : NotificationListenerService() {
         _activeNotifications.value = handles.values.sortedByDescending { it.postTime }
     }
 
-    private fun applyContentRules(item: com.jeerovan.comfer.notifications.NotificationItem, generation: Long) {
+    private suspend fun applyContentRules(item: NotificationItem, event: Event) {
         val config = com.jeerovan.comfer.notifications.NotificationPreferences.state.value
-        if (config.paused || config.generation != generation) return
+        if (!isCurrent(event) || config.paused || config.generation != event.configGeneration) return
         val activity = com.jeerovan.comfer.notifications.NotificationRuleActivity
         config.rules.filter { it.enabled && it.observeOnly }.forEach { rule ->
             if (com.jeerovan.comfer.notifications.matchNotificationRule(rule, item, config.protectedApps).matches) activity.record(rule.id, "Test only: matched; no action")
@@ -372,16 +411,22 @@ class MyNotificationListenerService : NotificationListenerService() {
         val rule = com.jeerovan.comfer.notifications.firstNotificationRule(item, config) ?: return
         // Act only on fresh posted events, never on refresh/backlog or rule-editor preview.
         // Recheck Android's current content and the saved configuration just before cancellation.
-        if (com.jeerovan.comfer.notifications.NotificationPreferences.state.value.generation != generation) return
-        val current = getActiveNotifications(arrayOf(item.key))?.firstOrNull() ?: return
-        if (normalize(current).copy(revision = 0) != item.copy(revision = 0)) {
-            activity.record(rule.id, "Skipped: notification changed")
-            return
+        actionRequests.withLock {
+            if (!isCurrent(event) || com.jeerovan.comfer.notifications.NotificationPreferences.state.value.generation != event.configGeneration) return
+            val current = getActiveNotifications(arrayOf(item.key))?.firstOrNull() ?: return
+            val prepared = prepare(current)
+            synchronized(lock) {
+                if (!isCurrent(event) || com.jeerovan.comfer.notifications.NotificationPreferences.state.value.generation != event.configGeneration) return
+                if (resolveActions(prepared) != item) {
+                    activity.record(rule.id, "Skipped: notification changed")
+                    return
+                }
+                try {
+                    cancelNotification(item.key)
+                    activity.record(rule.id, "Dismissal requested")
+                } catch (_: Exception) { activity.record(rule.id, "Dismissal unavailable") }
+            }
         }
-        try {
-            cancelNotification(item.key)
-            activity.record(rule.id, "Dismissal requested")
-        } catch (_: Exception) { activity.record(rule.id, "Dismissal unavailable") }
     }
 
     private fun historyOpenCandidate(key: String, revision: Long, sessionId: String): com.jeerovan.comfer.notifications.NotificationItem? = synchronized(lock) {
@@ -399,7 +444,7 @@ class MyNotificationListenerService : NotificationListenerService() {
         val item = ledger.current(key, revision) ?: return@synchronized if (action == "dismiss" && ledger.items().none { it.key == key }) "removed" else "changed"
         try {
             val current = getActiveNotifications(arrayOf(key))?.firstOrNull() ?: return@synchronized "removed"
-            if (normalize(current).copy(revision = 0) != item.copy(revision = 0)) {
+            if (resolveActions(prepare(current)) != item.copy(revision = 0)) {
                 syncCoordinator.request(); return@synchronized "changed"
             }
             when (action) {

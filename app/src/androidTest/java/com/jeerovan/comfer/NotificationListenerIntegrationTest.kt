@@ -16,6 +16,8 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import com.jeerovan.comfer.notifications.*
 import kotlinx.coroutines.runBlocking
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.junit.*
 import org.junit.Assert.*
 
@@ -342,6 +344,47 @@ class NotificationListenerIntegrationTest {
         assertEquals("unavailable", runBlocking {
             MyNotificationListenerService.act(previousItem.key, previousItem.revision, "dismiss", previousSession)
         })
+    }
+
+    @Test @SdkSuppress(minSdkVersion = 27)
+    fun revokingAccessClearsLiveDataWhilePostedContentIsStillLoading() {
+        post("chat", 19, "--ei updates 100 --es title Burst")
+        await { fixtures().any { it.title == "Burst" } }
+        val previous = fixtures().first { it.title == "Burst" }
+        val session = MyNotificationListenerService.snapshot.value.sessionId
+        val delayed = MyNotificationListenerService.activeNotifications.value.first { it.key == previous.key }.clone()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        // Android parcels real notification text. Deliver a controlled slow read at the
+        // same callback boundary, on the listener that Android bound for this test.
+        delayed.notification.extras.putCharSequence(android.app.Notification.EXTRA_TITLE,
+            object : CharSequence by "Delayed" {
+                override fun toString(): String {
+                    entered.countDown()
+                    check(release.await(15, TimeUnit.SECONDS))
+                    return "Delayed"
+                }
+            })
+        val service = MyNotificationListenerService::class.java.getDeclaredField("connectedService")
+            .apply { isAccessible = true }.get(null) as MyNotificationListenerService
+        val component = "${context.packageName}/com.jeerovan.comfer.MyNotificationListenerService"
+        try {
+            instrumentation.runOnMainSync { service.onNotificationPosted(delayed) }
+            assertTrue("Worker reached the pending notification read", entered.await(5, TimeUnit.SECONDS))
+            shell("cmd notification disallow_listener $component")
+            val deadline = android.os.SystemClock.elapsedRealtime() + 2000
+            while (MyNotificationListenerService.snapshot.value.items.isNotEmpty() &&
+                android.os.SystemClock.elapsedRealtime() < deadline) Thread.sleep(20)
+            assertTrue("Revocation must clear the inbox before the pending read finishes",
+                MyNotificationListenerService.snapshot.value.items.isEmpty())
+            assertTrue(MyNotificationListenerService.activeNotifications.value.isEmpty())
+        } finally {
+            release.countDown()
+        }
+        shell("cmd notification allow_listener $component")
+        await { MyNotificationListenerService.snapshot.value.sessionId != session && fixtures().any { it.key == previous.key } }
+        assertEquals("Burst", fixtures().single { it.key == previous.key }.title)
+        assertEquals("unavailable", runBlocking { MyNotificationListenerService.act(previous.key, previous.revision, "dismiss", session) })
     }
 
     @Test fun expiredOpenFallsBackToAppThenDismissesNotification() = runBlocking {

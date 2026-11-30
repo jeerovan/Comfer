@@ -59,6 +59,8 @@ internal fun HomeFolderLayout(
             label = "folder-icon-position",
         ) { if (it == EnterExitState.Visible) 1f else 0f }
         val current = shownPage == page
+        // Outgoing pages keep their icon keys until their exit animation finishes.
+        val showingFolderOrWorkspace = folderId != null || shownPage.workspace
         // Returning home icons must not receive a second tap intended for a closing module.
         val interactive = current && !layoutTransition.isRunning && layoutTransition.currentState == page
         val motion = FolderIconMotion(
@@ -80,7 +82,7 @@ internal fun HomeFolderLayout(
         if (circular) CircularLayout(
             displayed, notificationPackages, iconSize, iconShape, onCenterAction,
             showThemedIcon, themedColors, isLightMode,
-            isFolderActive = activeFolderId != null || workspaceOpen, onTappingFolder = onTappingFolder,
+            isFolderActive = showingFolderOrWorkspace, onTappingFolder = onTappingFolder,
             showGestureGuide = current && showGestureGuide,
             showInboxGestureGuide = current && showInboxGestureGuide,
             expansionKey = folderId, iconMotion = motion,
@@ -91,7 +93,7 @@ internal fun HomeFolderLayout(
         ) else FiveColumnLayout(
             displayed, notificationPackages, iconSize, iconShape, onCenterAction,
             showThemedIcon, themedColors, isLightMode,
-            isFolderActive = activeFolderId != null || workspaceOpen, onTappingFolder = onTappingFolder,
+            isFolderActive = showingFolderOrWorkspace, onTappingFolder = onTappingFolder,
             showGestureGuide = current && showGestureGuide,
             showInboxGestureGuide = current && showInboxGestureGuide,
             expansionKey = folderId, iconMotion = motion,

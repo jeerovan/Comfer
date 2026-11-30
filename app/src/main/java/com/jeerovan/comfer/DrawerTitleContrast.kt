@@ -1,6 +1,6 @@
 package com.jeerovan.comfer
 
-import android.app.WallpaperManager
+import android.app.WallpaperColors
 import android.os.Build
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -16,6 +16,7 @@ import coil.request.ImageRequest
 import coil.request.SuccessResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withContext
 
 internal fun contrastingTitleColor(background: Color): Color =
@@ -48,38 +49,38 @@ internal val LocalDrawerScrolling = compositionLocalOf { false }
 @Composable
 internal fun rememberDrawerContrast(path: String?, version: Int, motion: Boolean): DrawerContrast? {
     val context = LocalContext.current
-    var systemRevision by remember { mutableIntStateOf(0) }
-    DisposableEffect(context, path) {
-        val manager = WallpaperManager.getInstance(context)
-        val listener = if (path == null && Build.VERSION.SDK_INT >= 27) WallpaperManager.OnColorsChangedListener { _, _ -> systemRevision++ } else null
-        if (Build.VERSION.SDK_INT >= 27 && listener != null) try { manager.addOnColorsChangedListener(listener, android.os.Handler(android.os.Looper.getMainLooper())) } catch (_: Exception) { }
-        onDispose { if (Build.VERSION.SDK_INT >= 27 && listener != null) try { manager.removeOnColorsChangedListener(listener) } catch (_: Exception) { } }
+    val systemColors = remember(context) {
+        if (Build.VERSION.SDK_INT >= 27) AndroidWallpaperColorSource(context) { colors ->
+            if (Build.VERSION.SDK_INT >= 31) {
+                if (colors.colorHints and WallpaperColors.HINT_SUPPORTS_DARK_TEXT != 0) Color.Black else Color.White
+            } else contrastingTitleColor(Color(colors.primaryColor.toArgb()))
+        } else null
     }
-    val result by produceState<DrawerContrast?>(null, path, version, motion, systemRevision) {
+    val result by produceState<DrawerContrast?>(null, path, version, motion, systemColors) {
         value = null
+        if (path == null) {
+            if (systemColors == null) value = DrawerContrast(null, null, motion)
+            else systemColors.updates().collectLatest { color ->
+                // Some devices deliver only an invalidation when Home wallpaper changes.
+                value = DrawerContrast(null, color ?: systemColors.current(), motion)
+            }
+            return@produceState
+        }
         value = withContext(Dispatchers.IO) {
             val samples = try {
-                if (path == null) null else {
-                    val request = ImageRequest.Builder(context).data(path).size(256).allowHardware(false)
-                        .memoryCacheKey("drawer-contrast:$path:$version").diskCacheKey("launcher-wallpaper:$path:$version").build()
-                    val drawable = (context.imageLoader.execute(request) as? SuccessResult)?.drawable
-                    drawable?.toOwnedBitmap()?.let { bitmap ->
-                        try {
-                            val pixels = IntArray(bitmap.width * bitmap.height)
-                            bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
-                            WallpaperSamples(bitmap.width, bitmap.height, pixels)
-                        } finally { bitmap.recycle() }
-                    }
+                val request = ImageRequest.Builder(context).data(path).size(256).allowHardware(false)
+                    .memoryCacheKey("drawer-contrast:$path:$version").diskCacheKey("launcher-wallpaper:$path:$version").build()
+                val drawable = (context.imageLoader.execute(request) as? SuccessResult)?.drawable
+                drawable?.toOwnedBitmap()?.let { bitmap ->
+                    try {
+                        val pixels = IntArray(bitmap.width * bitmap.height)
+                        bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+                        WallpaperSamples(bitmap.width, bitmap.height, pixels)
+                    } finally { bitmap.recycle() }
                 }
             } catch (cancelled: java.util.concurrent.CancellationException) { throw cancelled }
               catch (_: Exception) { null } catch (_: OutOfMemoryError) { null }
-            val fallback = try {
-                val colors = if (Build.VERSION.SDK_INT >= 27) WallpaperManager.getInstance(context).getWallpaperColors(WallpaperManager.FLAG_SYSTEM) else null
-                if (colors != null && Build.VERSION.SDK_INT >= 31) {
-                    if (colors.colorHints and android.app.WallpaperColors.HINT_SUPPORTS_DARK_TEXT != 0) Color.Black else Color.White
-                } else if (Build.VERSION.SDK_INT >= 27) colors?.primaryColor?.toArgb()?.let { contrastingTitleColor(Color(it)) } else null
-            } catch (_: Exception) { null }
-            DrawerContrast(samples, fallback, motion)
+            DrawerContrast(samples, systemColors?.current(), motion)
         }
     }
     return result

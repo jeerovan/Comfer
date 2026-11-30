@@ -4,6 +4,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
+import com.jeerovan.comfer.notifications.NotificationInboxActivity
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -40,7 +43,13 @@ class InboxHomeGestureRoutingTest {
         fun resumed(name: String): Boolean = shell("dumpsys activity activities").lineSequence().any {
             ("mResumedActivity" in it || "topResumedActivity" in it) && name in it
         }
-        compose.waitUntil(15_000) { resumed("NotificationInboxActivity") }
+        compose.waitUntil(15_000) {
+            compose.onAllNodesWithTag("notification-inbox-panel").fetchSemanticsNodes().isNotEmpty() &&
+                compose.runOnUiThread {
+                    ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
+                        .any { it is NotificationInboxActivity && it.hasWindowFocus() }
+                }
+        }
         assertTrue(resumed("NotificationInboxActivity"))
         shell("input keyevent 4")
         compose.waitUntil(15_000) { resumed("com.jeerovan.comfer.MainActivity") || resumed("com.jeerovan.comfer/.MainActivity") }

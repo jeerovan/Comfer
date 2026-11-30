@@ -2123,7 +2123,8 @@ fun QuickListOverlay(apps: List<AppInfo>,
                      onSwipeRight: () -> Unit,
                      onSwipeLeft: () -> Unit,
                      onShowSearch:() -> Unit,
-                     onDoubleTap:() -> Unit) {
+                     onDoubleTap:() -> Unit,
+                     isHomeVisible: () -> Boolean = { true }) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
     var iconSize by remember { mutableStateOf(48.dp) }
@@ -2308,6 +2309,20 @@ fun QuickListOverlay(apps: List<AppInfo>,
         }
     }
     val haptic = LocalHapticFeedback.current
+    // Each Home surface owns its pending launch, including during animated navigation.
+    val launchPattern = key(isHomeVisible(), showWidgetSettings, activeFolderId, workspaceOpen, pendingModule) {
+        rememberPatternAppLaunch(
+            packageFor = { pattern ->
+                if (isHomeVisible()) settingsModel.uiState.value.patternApps[pattern]?.packageName else null
+            },
+            resolve = { target -> CommonUtil.getLaunchIntentSafe(context, target) },
+            start = { intent -> handleStartActivity(context, intent, null) },
+        )
+    }
+    fun onPattern(pattern: String) {
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        launchPattern(pattern)
+    }
     Box(modifier = Modifier
         .fillMaxSize()
     ) {
@@ -2574,26 +2589,8 @@ fun QuickListOverlay(apps: List<AppInfo>,
                                         }
                                     }
                                 },
-                                onCircular = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    val appOnCircularPattern = settings.patternApps["Center"]
-                                    if (appOnCircularPattern != null) {
-                                        val launchIntent: Intent? =
-                                            CommonUtil.getLaunchIntentSafe(context, appOnCircularPattern.packageName)
-                                        handleStartActivity(context, launchIntent, null)
-                                    }
-                                },
-                                onLPatternDetected = { pattern ->
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    val patternApp = settings.patternApps[pattern]
-                                    if (patternApp != null) {
-                                        val launchIntent: Intent? =
-                                            CommonUtil.getLaunchIntentSafe(context,
-                                                patternApp.packageName
-                                            )
-                                        handleStartActivity(context, launchIntent, null)
-                                    }
-                                }
+                                onCircular = { onPattern("Center") },
+                                onLPatternDetected = { pattern -> onPattern(pattern) }
                             ),
                         contentAlignment = Alignment.BottomCenter
                     ) {
@@ -4164,8 +4161,9 @@ fun LauncherScreen(appInfoViewModel: AppInfoViewModel,
         }
 
         // Quick-list layer, goes up and hides, come down and shows up
+        val isHomeVisible = { !isAppListVisible && !isSearchListVisible && !areLeftWigetsVisible && !areRightWigetsVisible }
         AnimatedVisibility(
-            visible = !isAppListVisible && !isSearchListVisible && !areLeftWigetsVisible && !areRightWigetsVisible,
+            visible = isHomeVisible(),
             enter = enterTransition,
             exit = exitTransition
         ) {
@@ -4199,7 +4197,8 @@ fun LauncherScreen(appInfoViewModel: AppInfoViewModel,
                     exitTransition = slideUpExit
                     isSearchListVisible = true
                 },
-                onDoubleTap = { showRecents() }
+                onDoubleTap = { showRecents() },
+                isHomeVisible = isHomeVisible,
             )
         }
 

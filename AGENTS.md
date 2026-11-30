@@ -58,6 +58,13 @@
   Record the final state and preserve useful test data; this does not expand
   Samsung permissions or authorize release promotion.
 
+- After each validated app implementation, build the regular debug APK and
+  update Redmi in place as part of the same task. Use the manual-check helper
+  below to verify the installed APK and Home, then exercise the changed behavior
+  on the phone. Preserve existing data and settings and record the handoff in
+  the active Markdown plan. If Redmi is unavailable, mark the update pending
+  and complete it when the device reconnects.
+
 - Release-58 owner direction (2026-11-10): use only the Xiaomi Redmi for device
   testing while fixing release-58 issues; do not test on Samsung or emulators.
   Reconfirm its ADB identity each session (observed Redmi 7, API 29, `71a3063`).

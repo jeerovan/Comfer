@@ -150,7 +150,9 @@ class WallpaperServiceRegressionTest {
                         override val lifecycle = LifecycleRegistry(this).apply { currentState = Lifecycle.State.RESUMED }
                     }
                 }
-                val view = remember { object : android.view.View(context) {
+                val attachedView = LocalView.current
+                val view = remember(attachedView) { object : android.view.View(context) {
+                    override fun getDisplay() = attachedView.display
                     override fun hasWindowFocus() = true
                 } }
                 CompositionLocalProvider(LocalContext provides context, LocalView provides view,
@@ -218,9 +220,15 @@ class WallpaperServiceRegressionTest {
         var active = false
         var direction: LayoutDirection? = null
         lateinit var lifecycle: LifecycleRegistry
-        instrumentation.uiAutomation.adoptShellPermissionIdentity(android.Manifest.permission.WRITE_SECURE_SETTINGS)
+        fun setScale(value: String?) {
+            val command = if (value == null) "settings delete global $key"
+                else "settings put global $key ${value.toFloat()}"
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command))
+                .bufferedReader().use { it.readText() }
+            assertEquals(value?.toFloat(), Settings.Global.getString(resolver, key)?.toFloat())
+        }
         try {
-            assertTrue(Settings.Global.putFloat(resolver, key, 1f))
+            setScale("1")
             compose.setContent {
                 val owner = remember {
                     object : LifecycleOwner {
@@ -243,19 +251,18 @@ class WallpaperServiceRegressionTest {
                     lifecycle.currentState = Lifecycle.State.STARTED
                 }
                 compose.waitUntil(5_000) { !active }
-                assertTrue(Settings.Global.putFloat(resolver, key, 0f))
+                setScale("0")
                 compose.runOnIdle { lifecycle.currentState = Lifecycle.State.RESUMED }
                 compose.runOnIdle { assertFalse(active) }
-                assertTrue(Settings.Global.putFloat(resolver, key, 1f))
+                setScale("1")
                 compose.waitUntil(5_000) { active }
-                assertTrue(Settings.Global.putFloat(resolver, key, 0f))
+                setScale("0")
                 compose.waitUntil(5_000) { !active }
-                assertTrue(Settings.Global.putFloat(resolver, key, 1f))
+                setScale("1")
                 compose.waitUntil(5_000) { active }
             }
         } finally {
-            Settings.Global.putString(resolver, key, original)
-            instrumentation.uiAutomation.dropShellPermissionIdentity()
+            setScale(original)
         }
     }
 

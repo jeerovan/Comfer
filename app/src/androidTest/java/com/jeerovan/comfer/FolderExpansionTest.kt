@@ -3,10 +3,13 @@ package com.jeerovan.comfer
 import android.graphics.drawable.ColorDrawable
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.LayoutDirection
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -18,6 +21,8 @@ class FolderExpansionTest {
     @Test fun columnIconsExpandAndRemainIndividuallyTappable() = verifyExpansion(false)
     @Test fun circularHomeIconsRetreatAndReturn() = verifyHomeTransition(true)
     @Test fun columnHomeIconsRetreatAndReturn() = verifyHomeTransition(false)
+    @Test fun circularHomeIconsRetreatAndReturnInRtl() = verifyHomeTransition(true, LayoutDirection.Rtl)
+    @Test fun columnHomeIconsRetreatAndReturnInRtl() = verifyHomeTransition(false, LayoutDirection.Rtl)
 
     @Test fun drawerIconsConvergeBeforeFolderDisappears() {
         val children = (0..7).map {
@@ -51,22 +56,36 @@ class FolderExpansionTest {
         }
     }
 
-    private fun verifyHomeTransition(circular: Boolean) {
-        val folder = AppInfo(null, ColorDrawable(-1), "Folder", 1f, "folder_parent", null, null, null)
+    private fun verifyHomeTransition(circular: Boolean, direction: LayoutDirection = LayoutDirection.Ltr) {
+        val draws = IntArray(2)
+        fun iconLayer(page: Int) = object : ColorDrawable(-1) {
+            override fun getConstantState() = null
+            override fun draw(canvas: android.graphics.Canvas) {
+                draws[page]++
+                super.draw(canvas)
+            }
+        }
+        val folder = AppInfo(null, iconLayer(0), "Folder", 1f, "folder_parent", null, null, null)
         val home = folder.copy(label = "Home app", packageName = "home_app")
-        val children = (0..7).map { folder.copy(label = "Child $it", packageName = "child_$it") }
+        val children = (0..7).map {
+            folder.copy(label = "Child $it", packageName = "child_$it", foreground = iconLayer(1))
+        }
         val active = mutableStateOf<String?>(null)
         compose.setContent {
-            MaterialTheme {
-                HomeFolderLayout(listOf(folder, home), mapOf(folder.packageName to children), active.value,
-                    circular, emptyList(), 48.dp, CircleShape, { active.value = null },
-                    false, null, false, { active.value = it })
+            CompositionLocalProvider(LocalLayoutDirection provides direction) {
+                MaterialTheme {
+                    HomeFolderLayout(listOf(folder, home), mapOf(folder.packageName to children), active.value,
+                        circular, emptyList(), 48.dp, CircleShape, { active.value = null },
+                        false, null, false, { active.value = it })
+                }
             }
         }
         fun bounds(label: String) = compose.onNodeWithContentDescription(label).fetchSemanticsNode().boundsInRoot
         val homePosition = bounds("Home app")
         compose.mainClock.autoAdvance = false
         repeat(2) {
+            val homeDraws = compose.runOnIdle { draws[0] }
+            assertTrue("Home icons must have been drawn", homeDraws > 0)
             compose.onNodeWithContentDescription("Folder").performTouchInput { click() }
             compose.mainClock.advanceTimeBy(128)
             val retreating = bounds("Home app")
@@ -75,7 +94,10 @@ class FolderExpansionTest {
                 (retreating.center - homePosition.center).getDistance() < 1f)
             compose.mainClock.advanceTimeBy(400)
             compose.onNodeWithContentDescription("Home app").assertDoesNotExist()
+            compose.runOnIdle { assertEquals("Outgoing Home icons should keep their snapshots", homeDraws, draws[0]) }
             val childPosition = bounds("Child 7")
+            val childDraws = compose.runOnIdle { draws[1] }
+            assertTrue("Folder icons must have been drawn", childDraws > 0)
             compose.onNodeWithTag("home-search-button").performTouchInput { click() }
             compose.mainClock.advanceTimeBy(128)
             assertTrue(bounds("Child 7").width < childPosition.width)
@@ -85,6 +107,7 @@ class FolderExpansionTest {
                 (bounds("Home app").center - homePosition.center).getDistance() < 1f)
             compose.mainClock.advanceTimeBy(400)
             compose.onNodeWithContentDescription("Child 7").assertDoesNotExist()
+            compose.runOnIdle { assertEquals("Outgoing folder icons should keep their snapshots", childDraws, draws[1]) }
             assertEquals(homePosition, bounds("Home app"))
         }
         // Closing before expansion finishes must settle cleanly back at home.
