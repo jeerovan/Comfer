@@ -10,6 +10,51 @@ import org.junit.Test
 import java.io.File
 
 class SpatialSceneTest {
+    // An optimized RGB PNG, independent of the Android encoder.
+    private val png = android.util.Base64.decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR42mNQcEjAihiGlgQAsdYwASoUJ4sAAAAASUVORK5CYII=",
+            android.util.Base64.DEFAULT)
+    private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
+
+    private suspend fun importLayer(root: File, bytes: ByteArray) {
+        val manifest = """{"version":1,"layers":[{"imageUrl":"https://test.invalid/image","depthUrl":"https://test.invalid/depth"}]}"""
+        LocalSpatialRepository.generateCloudScene(context, "https://test.invalid/manifest", root) { url, _ ->
+            when (url.substringAfterLast('/')) {
+                "manifest" -> manifest.toByteArray()
+                "depth" -> "1 1\n0 0 0 0".toByteArray()
+                else -> bytes
+            }
+        }
+    }
+
+    @Test fun serverPngIsReusedWhenItAlreadyRendersAsThePreparedLayer() = runBlocking {
+        val root = File(context.cacheDir, "cloud-png-reuse").apply { deleteRecursively(); mkdirs() }
+        try {
+            importLayer(root, png)
+            val bitmap = LocalSpatialRepository.loadScene(root).layers.single().bitmap
+            try { assertEquals(0xff204060.toInt(), bitmap.getPixel(7, 7)) }
+            finally { bitmap.recycle() }
+            assertArrayEquals("Already prepared PNG should be retained", png, File(root, "background.png").readBytes())
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun otherEncodingsAndOversizeLayersStillProduceBoundedPngs() = runBlocking {
+        val assets = InstrumentationRegistry.getInstrumentation().context.assets
+        val root = File(context.cacheDir, "cloud-png-normalize").apply { deleteRecursively(); mkdirs() }
+        try {
+            for (bytes in listOf(assets.open("spatial/wallpaper-1.jpg").use { it.readBytes() },
+                assets.open("wallpaper-tall.png").use { it.readBytes() }, png + byteArrayOf(1))) {
+                importLayer(root, bytes)
+                val saved = File(root, "background.png").readBytes()
+                assertFalse(saved.contentEquals(bytes))
+                assertArrayEquals(png.copyOf(8), saved.copyOf(8))
+                val layer = LocalSpatialRepository.loadScene(root).layers.single().bitmap
+                try { assertTrue(layer.width in 1..2048 && layer.height in 1..2048) }
+                finally { layer.recycle() }
+            }
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun localFourLayerSceneAndCloudSceneRenderIdentically() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val root = File(context.cacheDir, "four-layer-test").apply { deleteRecursively(); mkdirs() }

@@ -30,8 +30,7 @@ private val wallpaperPowerDispatcher = Dispatchers.IO.limitedParallelism(1)
 
 data class MainUiState (
     val imagePath:String? = null,
-    val iconVersion:Int = 0,
-    val isDefaultLauncher: Boolean = false
+    val iconVersion:Int = 0
 )
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _uiState = MutableStateFlow(MainUiState())
@@ -95,10 +94,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
         }
     }
-    fun reloadImagePath() {
+    fun reloadImagePath(): Job {
         // A slow power-service response from the previous stop belongs to that stop.
         wallpaperUnloadJob?.cancel()
-        viewModelScope.launch {
+        return viewModelScope.launch {
             StartupCoordinator.awaitReady()
             val context: Context = getApplication()
             val backgroundImage = withContext(Dispatchers.IO) {
@@ -109,18 +108,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { it.copy(imagePath = backgroundImage) }
             }
 
-            val defaultLauncher = withContext(Dispatchers.IO) {
-                isDefaultLauncher(context)
+            if (backgroundImage == null || backgroundImage == PreferenceManager.getAppliedWallpaperImage(context)) {
+                return@launch
             }
-            _uiState.update { it.copy(isDefaultLauncher = defaultLauncher) }
 
-            if (defaultLauncher) {
-                val appliedWallpaperImage = withContext(Dispatchers.IO) {
-                    PreferenceManager.getAppliedWallpaperImage(context)
-                }
-                if (appliedWallpaperImage != backgroundImage) {
-                    reapplyWallpaper()
-                }
+            if (withContext(Dispatchers.IO) { isDefaultLauncher(context) }) {
+                reapplyWallpaper()
             }
         }
     }

@@ -2,6 +2,7 @@ package com.jeerovan.comfer
 
 import android.content.Context
 import com.jeerovan.comfer.data.AppFolderEntity
+import com.jeerovan.comfer.data.AppListEntity
 import com.jeerovan.comfer.data.ComferRepository
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -38,6 +39,12 @@ object AppInfoManager {
 
     suspend fun saveAppPackageNames(context: Context, listName: String, packageNames: Collection<String>) {
         ComferRepository.saveAppList(context, listName, json.encodeToString(packageNames.toList()))
+    }
+
+    internal suspend fun saveAppPackageLists(context: Context, lists: Map<String, Collection<String>>) {
+        ComferRepository.saveAppLists(context, lists.map { (name, packages) ->
+            AppListEntity(name, json.encodeToString(packages.toList()))
+        })
     }
 
     suspend fun getFolders(context: Context): Map<String, FolderData> {

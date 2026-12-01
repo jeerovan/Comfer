@@ -12,3 +12,6 @@ internal fun <T> moveListItemByKey(
 ): List<T> = moveListItem(
     items, items.indexOfFirst { keyOf(it) == fromKey }, items.indexOfFirst { keyOf(it) == toKey },
 )
+
+internal fun List<AppInfo>.orderedForDisplay(alphabetical: Boolean): List<AppInfo> =
+    if (alphabetical) sortedBy { it.label } else this

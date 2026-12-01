@@ -1739,11 +1739,7 @@ fun AppDrawerScreen(
     val contrast = rememberDrawerContrast(wallpaperPath, wallpaperVersion, settings.wallpaperMotionEnabled && wallpaperPath != null)
     val appsInfo by appInfoViewModel.uiState.collectAsState()
     val sortedPrimaryApps = remember(appsInfo.primaryApps, settings.arrangeInAlphabeticalOrder) {
-        if (settings.arrangeInAlphabeticalOrder) {
-            appsInfo.primaryApps.sortedBy { it.label }
-        } else {
-            appsInfo.primaryApps
-        }
+        appsInfo.primaryApps.orderedForDisplay(settings.arrangeInAlphabeticalOrder)
     }
 
     var currentApps by remember(sortedPrimaryApps) { mutableStateOf(sortedPrimaryApps) }

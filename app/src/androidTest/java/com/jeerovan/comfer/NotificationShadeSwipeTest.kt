@@ -52,6 +52,7 @@ class NotificationShadeSwipeTest {
                     CompositionLocalProvider(LocalContext provides context) {
                         MaterialTheme {
                             QuickListOverlay(emptyList(), emptyMap(), manager, host, emptyList(), model,
+                                batteryState = rememberBatteryState(enabled = false),
                                 onSwipeUp = {}, onSwipeRight = {}, onSwipeLeft = {},
                                 onShowSearch = {}, onDoubleTap = {})
                         }

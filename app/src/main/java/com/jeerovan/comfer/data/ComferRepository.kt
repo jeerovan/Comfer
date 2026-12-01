@@ -30,6 +30,10 @@ object ComferRepository {
         db(context).appListDao().upsert(AppListEntity(name, packagesJson))
     }
 
+    internal suspend fun saveAppLists(context: Context, lists: List<AppListEntity>) {
+        db(context).appListDao().upsertAll(lists)
+    }
+
     suspend fun getAppLists(context: Context): List<AppListEntity> =
         db(context).appListDao().getAll()
 

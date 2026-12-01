@@ -24,6 +24,8 @@ import androidx.core.graphics.get
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.palette.graphics.Palette
+import androidx.room.withTransaction
+import com.jeerovan.comfer.data.ComferDatabase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
@@ -619,21 +621,22 @@ class AppInfoViewModel(application: Application) : AndroidViewModel(application)
             val context: Application = getApplication()
 
             // --- Stage 2: List Management (Quick/Primary/Rest) ---
-            val savedQuickPackageNames = AppInfoManager.getAppPackageNames(context, AppInfoManager.QUICK_APPS_LIST_NAME) ?: emptyList()
-            val savedPrimaryPackageNames = AppInfoManager.getAppPackageNames(context, AppInfoManager.PRIMARY_APPS_LIST_NAME) ?: emptyList()
+            val savedQuickPackageNames = AppInfoManager.getAppPackageNames(context, AppInfoManager.QUICK_APPS_LIST_NAME)
+            val savedPrimaryPackageNames = AppInfoManager.getAppPackageNames(context, AppInfoManager.PRIMARY_APPS_LIST_NAME)
             val finalQuickPackageNames: List<String>
             val finalPrimaryPackageNames: List<String>
 
             if (!reloadInventory) {
                 // Theme/icon-only refresh: reuse cached LauncherApps inventory and
                 // persisted placement without repeating Binder queries or writes.
-                finalQuickPackageNames = savedQuickPackageNames
-                finalPrimaryPackageNames = savedPrimaryPackageNames
+                finalQuickPackageNames = savedQuickPackageNames.orEmpty()
+                finalPrimaryPackageNames = savedPrimaryPackageNames.orEmpty()
             } else {
-                val savedAllPackageNames = AppInfoManager.getAppPackageNames(
+                val savedInventory = AppInfoManager.getAppPackageNames(
                     context,
                     AppInfoManager.ALL_APPS_LIST_NAME
-                )?.toSet() ?: emptySet()
+                )
+                val savedAllPackageNames = savedInventory.orEmpty().toSet()
                 val isFirstLaunch = savedAllPackageNames.isEmpty()
 
                 if (isFirstLaunch) {
@@ -661,9 +664,9 @@ class AppInfoViewModel(application: Application) : AndroidViewModel(application)
                     }
 
                     var currentQuickPackages =
-                        savedQuickPackageNames.filter { it !in removedPackages }
+                        savedQuickPackageNames.orEmpty().filter { it !in removedPackages }
                     var currentPrimaryPackages =
-                        savedPrimaryPackageNames.filter { it !in removedPackages }
+                        savedPrimaryPackageNames.orEmpty().filter { it !in removedPackages }
 
                     if (addedPackages.isNotEmpty()) {
                         val quickAppsCapacity = 8
@@ -679,21 +682,17 @@ class AppInfoViewModel(application: Application) : AndroidViewModel(application)
                     finalPrimaryPackageNames = currentPrimaryPackages
                 }
 
-                AppInfoManager.saveAppPackageNames(
-                    context,
-                    AppInfoManager.QUICK_APPS_LIST_NAME,
-                    finalQuickPackageNames.toSet()
-                )
-                AppInfoManager.saveAppPackageNames(
-                    context,
-                    AppInfoManager.PRIMARY_APPS_LIST_NAME,
-                    finalPrimaryPackageNames.toSet()
-                )
-                AppInfoManager.saveAppPackageNames(
-                    context,
-                    AppInfoManager.ALL_APPS_LIST_NAME,
-                    allCurrentPackageNames.toSet()
-                )
+                // Placement is ordered. The all-apps row tracks membership across scans.
+                val changedLists = buildMap<String, Collection<String>> {
+                    val quickOrder = finalQuickPackageNames.distinct()
+                    if (quickOrder != savedQuickPackageNames) put(AppInfoManager.QUICK_APPS_LIST_NAME, quickOrder)
+                    val primaryOrder = finalPrimaryPackageNames.distinct()
+                    if (primaryOrder != savedPrimaryPackageNames) put(AppInfoManager.PRIMARY_APPS_LIST_NAME, primaryOrder)
+                    if (savedInventory?.size != allCurrentPackageNames.size || savedAllPackageNames != allCurrentPackageNames) {
+                        put(AppInfoManager.ALL_APPS_LIST_NAME, allCurrentPackageNames)
+                    }
+                }
+                if (changedLists.isNotEmpty()) AppInfoManager.saveAppPackageLists(context, changedLists)
                 inventoryRefreshTracker.markCompleted(inventoryRequest.version)
             }
 
@@ -734,12 +733,13 @@ class AppInfoViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
 
+            val resolvedFolders = java.util.concurrent.ConcurrentHashMap<String, List<AppInfo>>()
+            suspend fun resolveMembers(folder: FolderData): List<AppInfo> =
+                folder.packages.distinct().map { appInfoJob(it) }.awaitAll().filterNotNull()
+
             suspend fun folderAppInfo(folderData: FolderData): AppInfo {
-                val childApps = folderData.packages
-                    .distinct()
-                    .map { appInfoJob(it) }
-                    .awaitAll()
-                    .filterNotNull()
+                val childApps = resolveMembers(folderData)
+                resolvedFolders[folderData.id] = childApps
 
                 return iconLoadSemaphore.withPermit {
                     createFolderAppInfoFromApps(
@@ -771,36 +771,29 @@ class AppInfoViewModel(application: Application) : AndroidViewModel(application)
             // 1. Quick Apps - Update Immediately
             val quickApps = mapPackagesToAppInfo(finalQuickPackageNames.toSet().toList())
 
-            publishIfCurrent(generation) { it.copy(quickApps = quickApps) }
+            publishIfCurrent(generation) {
+                it.copy(quickApps = quickApps, folderApps = it.folderApps + resolvedFolders, folders = savedFolders)
+            }
 
             // 2. Primary Apps
             val primaryApps = mapPackagesToAppInfo(finalPrimaryPackageNames.toSet().toList())
 
             publishIfCurrent(generation) {
-                    it.copy(primaryApps = primaryApps)
+                it.copy(primaryApps = primaryApps, folderApps = it.folderApps + resolvedFolders)
             }
 
             // 3. Rest Apps
             val quickAndPrimaryPackages = finalQuickPackageNames.toSet() + finalPrimaryPackageNames.toSet()
             val restPackages = allCurrentPackageNames - quickAndPrimaryPackages
-            val restApps = mapPackagesToAppInfo(restPackages.toList())
+            // Ghost membership is inferred. The optional saved row supplies only manual order.
+            val ghostOrder = AppInfoManager.getAppPackageNames(context, AppInfoManager.REST_APPS_LIST_NAME).orEmpty()
+            val restApps = mapPackagesToAppInfo((ghostOrder.filter { it in restPackages } + restPackages).distinct())
 
-            // Final UI Update
-            publishIfCurrent(generation) {
-                    it.copy(restApps = restApps)
+            for ((id, folder) in savedFolders) {
+                if (!resolvedFolders.containsKey(id)) resolvedFolders[id] = resolveMembers(folder)
             }
-
-            val restAppMap = restApps.associateBy { it.packageName }
-
-            // for each FolderData, map its packages to find AppInfo with matching packageName
-            val foldersWithAppInfo: Map<String, List<AppInfo>> = savedFolders.mapValues { (_, folderData) ->
-                folderData.packages.distinct().mapNotNull { pkgName ->
-                    restAppMap[pkgName]
-                }
-            }
-
             publishIfCurrent(generation) {
-                    it.copy(folderApps = foldersWithAppInfo,folders = savedFolders)
+                it.copy(restApps = restApps, folderApps = resolvedFolders.toMap(), folders = savedFolders)
             }
 
         } catch (e: CancellationException) {
@@ -901,7 +894,7 @@ class AppInfoViewModel(application: Application) : AndroidViewModel(application)
         )
     }
 
-    private val reorderSaveMutex = Mutex()
+    private val placementMutex = Mutex()
 
     private fun appList(state: AppInfoUiState, listName: String): List<AppInfo>? = when (listName) {
         AppInfoManager.QUICK_APPS_LIST_NAME -> state.quickApps
@@ -918,6 +911,7 @@ class AppInfoViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun moveAppInList(listName: String, fromKey: String, toKey: String) {
+        if (PreferenceManager.getAlphabeticalOrder(getApplication())) return
         val apps = appList(_uiState.value, listName) ?: return
         val reordered = moveListItemByKey(apps, fromKey, toKey) { it.packageName }
         if (reordered === apps) return
@@ -933,9 +927,7 @@ class AppInfoViewModel(application: Application) : AndroidViewModel(application)
         }
         val packageNames = reordered.map { it.packageName }
         persistReorder {
-            if (listName != AppInfoManager.REST_APPS_LIST_NAME) {
-                AppInfoManager.saveAppPackageNames(getApplication(), listName, packageNames)
-            }
+            AppInfoManager.saveAppPackageNames(getApplication(), listName, packageNames)
             PreferenceManager.increaseAppListVersion(getApplication())
         }
     }
@@ -956,12 +948,18 @@ class AppInfoViewModel(application: Application) : AndroidViewModel(application)
         }
         persistReorder {
             val context: Context = getApplication()
-            val savedFolders = AppInfoManager.getFolders(context).toMutableMap()
-            val folder = savedFolders[folderName] ?: return@persistReorder
-            savedFolders[folderName] = folder.copy(
+            val folder = AppInfoManager.getFolders(context)[folderName] ?: return@persistReorder
+            val updated = folder.copy(
                 packages = moveListItemByKey(folder.packages, fromKey, toKey) { it },
             )
-            AppInfoManager.saveFolders(context, savedFolders)
+            AppInfoManager.saveFolders(context, mapOf(folderName to updated))
+            val state = _uiState.value
+            val location = when {
+                state.quickApps.any { it.packageName == folderName } -> AppInfoManager.QUICK_APPS_LIST_NAME
+                else -> AppInfoManager.PRIMARY_APPS_LIST_NAME
+            }
+            updateFolderIcon(context, location, folder.title, folderName, state.folderApps[folderName].orEmpty())
+            PreferenceManager.increaseAppListVersion(context)
         }
     }
 
@@ -969,7 +967,7 @@ class AppInfoViewModel(application: Application) : AndroidViewModel(application)
         // Launch on Main to enter the mutex in gesture order. Only disk work is
         // dispatched to IO; an older save must never overwrite a newer order.
         viewModelScope.launch {
-            reorderSaveMutex.withLock {
+            placementMutex.withLock {
                 try {
                     withContext(Dispatchers.IO) { save() }
                 } catch (e: CancellationException) {
@@ -988,93 +986,77 @@ class AppInfoViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private val appMoveMutex = Mutex()
-
-    suspend fun performMoveAppsToList(fromListName: String, toListName: String, selectedPackageNames: Set<String>): AppMoveResult = appMoveMutex.withLock {
+    suspend fun performMoveAppsToList(fromListName: String, toListName: String, selectedPackageNames: Set<String>): AppMoveResult =
         withContext(Dispatchers.IO) {
-            if (fromListName == toListName ||
-                toListName !in setOf(AppInfoManager.QUICK_APPS_LIST_NAME,
-                    AppInfoManager.PRIMARY_APPS_LIST_NAME, AppInfoManager.REST_APPS_LIST_NAME)) {
-                return@withContext AppMoveResult.REJECTED
-            }
-            if (toListName == AppInfoManager.QUICK_APPS_LIST_NAME &&
-                fromListName != AppInfoManager.PRIMARY_APPS_LIST_NAME) {
-                return@withContext AppMoveResult.REJECTED
-            }
-            if (selectedPackageNames.isEmpty()) return@withContext AppMoveResult.REJECTED
-
-            val currentState = _uiState.value
-            val alphabeticalOrder = PreferenceManager.getAlphabeticalOrder(getApplication())
-            val fromList = when (fromListName) {
-                AppInfoManager.QUICK_APPS_LIST_NAME -> currentState.quickApps
-                AppInfoManager.PRIMARY_APPS_LIST_NAME -> if(alphabeticalOrder) currentState.primaryApps.sortedBy { it.label } else currentState.primaryApps
-                AppInfoManager.REST_APPS_LIST_NAME -> currentState.restApps
-                else -> return@withContext AppMoveResult.REJECTED
-            }
-
-            var appsToMove = fromList.filter { it.packageName in selectedPackageNames }
-            // Rest app list is derived from quick+primary and not saved
-            if(toListName == AppInfoManager.REST_APPS_LIST_NAME){
-                appsToMove = appsToMove.filter { !it.packageName.startsWith("folder") }
-            }
-            if (appsToMove.isEmpty()) return@withContext AppMoveResult.REJECTED
-
-            val appsToMovePackageNames = appsToMove.map { it.packageName }.toSet()
-
-            // Validate the entire transfer before removing anything or writing to Room.
-            if (toListName == AppInfoManager.QUICK_APPS_LIST_NAME &&
-                currentState.quickApps.size + appsToMove.size > MAX_QUICK_APPS) {
-                return@withContext AppMoveResult.QUICK_FULL
-            }
-
-            var newQuickApps = currentState.quickApps
-            var newPrimaryApps = currentState.primaryApps
-
-            // Remove from source list
-            when (fromListName) {
-                AppInfoManager.QUICK_APPS_LIST_NAME ->
-                    newQuickApps = newQuickApps.filter { it.packageName !in appsToMovePackageNames }
-                AppInfoManager.PRIMARY_APPS_LIST_NAME ->
-                    newPrimaryApps = newPrimaryApps.filter { it.packageName !in appsToMovePackageNames }
-                AppInfoManager.REST_APPS_LIST_NAME -> {
-                    // No change to quick/primary lists when removing from rest.
-                    // The apps will be added to a target list below.
-                }
-            }
-
-            // Add to destination list
-            when (toListName) {
-                AppInfoManager.QUICK_APPS_LIST_NAME ->
-                    newQuickApps = appsToMove + newQuickApps
-                AppInfoManager.PRIMARY_APPS_LIST_NAME ->
-                    newPrimaryApps = appsToMove + newPrimaryApps
-                AppInfoManager.REST_APPS_LIST_NAME -> {
-                    // Moving to REST_LIST_NAME means removing from a persisted list.
-                    // This is already handled in the "Remove from source list" block.
-                }
-            }
-
-            // Save the updated persisted lists
-            AppInfoManager.saveAppPackageNames(getApplication(), AppInfoManager.QUICK_APPS_LIST_NAME, newQuickApps.map { it.packageName })
-            AppInfoManager.saveAppPackageNames(getApplication(), AppInfoManager.PRIMARY_APPS_LIST_NAME, newPrimaryApps.map { it.packageName })
-
-            // Recalculate restApps
-            val allApps = currentState.quickApps + currentState.primaryApps + currentState.restApps
-            val quickAndPrimaryPackages = newQuickApps.map { it.packageName }.toSet() + newPrimaryApps.map { it.packageName }.toSet()
-            val newRestApps = allApps.filter { it.packageName !in quickAndPrimaryPackages }.distinctBy { it.packageName }
-
-            withContext(Dispatchers.Main) {
-                _uiState.update {
-                    it.copy(
-                        quickApps = newQuickApps,
-                        primaryApps = newPrimaryApps,
-                        restApps = newRestApps,
-                    )
-                }
-            }
-            PreferenceManager.increaseAppListVersion(getApplication()) // triggers UI update
-            AppMoveResult.MOVED
+            placementMutex.withLock { applyPlacement(fromListName, toListName, selectedPackageNames) }
         }
+
+    private data class FolderEdit(val list: String, val folder: FolderData, val visible: List<AppInfo>)
+
+    // Call with placementMutex held. A folder edit can leave every list position unchanged.
+    private suspend fun applyPlacement(
+        fromListName: String, toListName: String, selectedPackageNames: Set<String>, edit: FolderEdit? = null,
+    ): AppMoveResult {
+        if (fromListName == toListName ||
+            toListName !in setOf(AppInfoManager.QUICK_APPS_LIST_NAME,
+                AppInfoManager.PRIMARY_APPS_LIST_NAME, AppInfoManager.REST_APPS_LIST_NAME)) {
+            return AppMoveResult.REJECTED
+        }
+        if (toListName == AppInfoManager.QUICK_APPS_LIST_NAME &&
+            fromListName != AppInfoManager.PRIMARY_APPS_LIST_NAME) {
+            return AppMoveResult.REJECTED
+        }
+        if (selectedPackageNames.isEmpty()) return AppMoveResult.REJECTED
+
+        val currentState = _uiState.value
+        val source = appList(currentState, fromListName) ?: return AppMoveResult.REJECTED
+        val appsToMove = source.filter { app ->
+            app.packageName in selectedPackageNames &&
+                (toListName != AppInfoManager.REST_APPS_LIST_NAME || !app.packageName.startsWith("folder_"))
+        }.orderedForDisplay(PreferenceManager.getAlphabeticalOrder(getApplication()))
+        if (appsToMove.isEmpty() && edit == null) return AppMoveResult.REJECTED
+
+        val appsToMovePackageNames = appsToMove.map { it.packageName }.toSet()
+
+        // Validate the entire transfer before removing anything or writing to Room.
+        if (toListName == AppInfoManager.QUICK_APPS_LIST_NAME &&
+            currentState.quickApps.size + appsToMove.size > MAX_QUICK_APPS) {
+            return AppMoveResult.QUICK_FULL
+        }
+
+        fun transferredList(listName: String, existing: List<AppInfo>): List<AppInfo> = when (listName) {
+            fromListName -> existing.filterNot { it.packageName in appsToMovePackageNames }
+            toListName -> appsToMove + existing
+            else -> existing
+        }
+        val newQuickApps = transferredList(AppInfoManager.QUICK_APPS_LIST_NAME, currentState.quickApps)
+        val newPrimaryApps = transferredList(AppInfoManager.PRIMARY_APPS_LIST_NAME, currentState.primaryApps)
+        val newRestApps = transferredList(AppInfoManager.REST_APPS_LIST_NAME, currentState.restApps)
+        val changes = listOf(
+            AppInfoManager.QUICK_APPS_LIST_NAME to newQuickApps,
+            AppInfoManager.PRIMARY_APPS_LIST_NAME to newPrimaryApps,
+            AppInfoManager.REST_APPS_LIST_NAME to newRestApps,
+        ).filter { (name, _) -> name == fromListName || name == toListName }
+            .associate { (name, apps) -> name to apps.map { it.packageName } }
+        val context: Context = getApplication()
+        if (edit == null) {
+            AppInfoManager.saveAppPackageLists(context, changes)
+        } else {
+            ComferDatabase.get(context).withTransaction {
+                AppInfoManager.saveFolders(context, mapOf(edit.folder.id to edit.folder))
+                if (appsToMove.isNotEmpty()) AppInfoManager.saveAppPackageLists(context, changes)
+            }
+        }
+        _uiState.update { current ->
+            val placed = current.copy(quickApps = newQuickApps, primaryApps = newPrimaryApps, restApps = newRestApps)
+            if (edit == null) placed else placed.copy(
+                folders = placed.folders + (edit.folder.id to edit.folder),
+                folderApps = placed.folderApps + (edit.folder.id to edit.visible),
+            )
+        }
+        if (edit != null) updateFolderIcon(context, edit.list, edit.folder.title, edit.folder.id, edit.visible)
+        PreferenceManager.increaseAppListVersion(context)
+        return AppMoveResult.MOVED
     }
 
     fun createNewFolder(title: String) {
@@ -1196,106 +1178,46 @@ class AppInfoViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private fun editPlacement(edit: suspend () -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) { placementMutex.withLock { edit() } }
+    }
+
     fun moveAppsToFolder(selectedList: String?, folderPackageName: String, selectedPackageNames: Set<String>) {
-        viewModelScope.launch(Dispatchers.IO) {
-            if (selectedList == null || selectedPackageNames.isEmpty()) return@launch
+        editPlacement {
+            if (selectedList == null || selectedPackageNames.isEmpty()) return@editPlacement
             val context: Context = getApplication()
 
-            val currentFolders = _uiState.value.folderApps.toMutableMap()
-            val folderAppInfos = currentFolders[folderPackageName]?.toMutableList() ?: return@launch
-            val existingPackages = folderAppInfos.map { it.packageName }
+            val folder = AppInfoManager.getFolders(context)[folderPackageName] ?: return@editPlacement
+            val state = _uiState.value
+            val members = state.folderApps[folderPackageName] ?: return@editPlacement
+            val source = appList(state, selectedList) ?: return@editPlacement
+            val existing = folder.packages.distinct()
+            val additions = source.filter {
+                it.packageName in selectedPackageNames && it.packageName !in existing && !it.packageName.startsWith("folder_")
+            }.take((8 - existing.size).coerceAtLeast(0))
+            if (additions.isEmpty()) return@editPlacement
 
-            // Prevent adding duplicates and putting folders inside folders
-            val packagesToAdd = selectedPackageNames.filter {
-                it !in existingPackages && !it.startsWith("folder_")
-            }.take(8 - existingPackages.size) // Enforce max 8 limit
-
-            if (packagesToAdd.isEmpty()) return@launch
-
-            // Grab AppInfos from the source list
-            val fromAppInfos = when (selectedList) {
-                AppInfoManager.QUICK_APPS_LIST_NAME -> _uiState.value.quickApps
-                AppInfoManager.PRIMARY_APPS_LIST_NAME -> _uiState.value.primaryApps
-                AppInfoManager.REST_APPS_LIST_NAME -> _uiState.value.restApps
-                else -> return@launch
-            }
-
-            val appInfosToAdd = fromAppInfos.filter { it.packageName in packagesToAdd }
-            folderAppInfos.addAll(0,appInfosToAdd)
-            currentFolders[folderPackageName] = folderAppInfos
-
-            // Update Preferences
-            val savedFolders = AppInfoManager.getFolders(context).toMutableMap()
-            val folderData = savedFolders[folderPackageName]
-            var folderTitle = "??"
-            if (folderData != null) {
-                folderTitle = folderData.title
-                val updatedPackages = folderAppInfos.map { it.packageName }
-                savedFolders[folderPackageName] = folderData.copy(packages = updatedPackages)
-                AppInfoManager.saveFolders(context, savedFolders)
-            }
-
-            // Atomically update folders map
-            withContext(Dispatchers.Main) {
-                _uiState.update { it.copy(folderApps = currentFolders) }
-            }
-
-            // Move to Rest list to hide them from the primary/quick lists
-            performMoveAppsToList(
-                fromListName = selectedList,
-                toListName = AppInfoManager.REST_APPS_LIST_NAME,
-                selectedPackageNames = packagesToAdd.toSet()
-            )
-
-            // Regenerate visual folder icon
-            updateFolderIcon(context,
-                selectedList,
-                folderTitle,
-                folderPackageName,
-                folderAppInfos)
+            val addedNames = additions.map { it.packageName }
+            val updated = folder.copy(packages = addedNames + existing)
+            val visible = additions + members
+            applyPlacement(selectedList, AppInfoManager.REST_APPS_LIST_NAME, addedNames.toSet(),
+                FolderEdit(selectedList, updated, visible))
         }
     }
 
     fun moveAppsFromFolder(selectedList: String?, folderPackageName: String, selectedPackageNames: Set<String>) {
-        viewModelScope.launch(Dispatchers.IO) {
-            if (selectedPackageNames.isEmpty() || selectedList == null) return@launch
+        editPlacement {
+            if (selectedList == null || selectedPackageNames.isEmpty()) return@editPlacement
             val context: Context = getApplication()
+            val folder = AppInfoManager.getFolders(context)[folderPackageName] ?: return@editPlacement
+            val members = _uiState.value.folderApps[folderPackageName] ?: return@editPlacement
+            val removed = folder.packages.intersect(selectedPackageNames)
+            if (removed.isEmpty()) return@editPlacement
 
-            val currentFolders = _uiState.value.folderApps.toMutableMap()
-            val folderAppInfos = currentFolders[folderPackageName]?.toMutableList() ?: return@launch
-
-            val remainingAppInfos = folderAppInfos.filter { it.packageName !in selectedPackageNames }
-            currentFolders[folderPackageName] = remainingAppInfos
-
-            // Update Preferences
-            val savedFolders = AppInfoManager.getFolders(context).toMutableMap()
-            val folderData = savedFolders[folderPackageName]
-            var folderTitle = "??"
-            if (folderData != null) {
-                folderTitle = folderData.title
-                val updatedPackages = remainingAppInfos.map { it.packageName }
-                savedFolders[folderPackageName] = folderData.copy(packages = updatedPackages)
-                AppInfoManager.saveFolders(context, savedFolders)
-            }
-
-            // Atomically update folders map
-            withContext(Dispatchers.Main) {
-                _uiState.update { it.copy(folderApps = currentFolders) }
-            }
-
-            // Add back to primaryApps (pulling them out of the Rest list)
-            performMoveAppsToList(
-                fromListName = AppInfoManager.REST_APPS_LIST_NAME,
-                toListName = AppInfoManager.PRIMARY_APPS_LIST_NAME,
-                selectedPackageNames = selectedPackageNames
-            )
-
-            // Regenerate visual folder icon
-            updateFolderIcon(context,
-                selectedList,
-                folderTitle,
-                folderPackageName,
-                remainingAppInfos)
+            val updated = folder.copy(packages = folder.packages.filterNot { it in removed })
+            val visible = members.filterNot { it.packageName in removed }
+            applyPlacement(AppInfoManager.REST_APPS_LIST_NAME, AppInfoManager.PRIMARY_APPS_LIST_NAME, removed,
+                FolderEdit(selectedList, updated, visible))
         }
     }
 

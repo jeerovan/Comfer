@@ -20,6 +20,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.io.IOException
+import java.io.RandomAccessFile
 
 internal const val LOCAL_SPATIAL = "local_spatial"
 internal const val PIPELINE_VERSION = "depth-v1-layers-v4"
@@ -278,7 +279,8 @@ internal object LocalSpatialRepository {
             val temporary = File.createTempFile("cloud-layer-", ".image", context.cacheDir)
             try {
                 temporary.writeBytes(fetch(asset.imageUrl, 25L * 1024 * 1024))
-                val bitmap = decodeLocalWallpaper(context, temporary)
+                val decoded = decodeWallpaperDrawable(context, temporary)
+                val bitmap = if (decoded.config == Bitmap.Config.ARGB_8888) decoded else copyArgb(decoded)
                 try {
                     if (index == 0) { width = bitmap.width; height = bitmap.height }
                     require(bitmap.width == width && bitmap.height == height) { "Layer canvases must match" }
@@ -289,8 +291,11 @@ internal object LocalSpatialRepository {
                             require(row.all { it ushr 24 == 255 }) { "Background must be opaque" }
                         }
                     }
-                    writeBitmap(bitmap, File(output, "${names[index]}.png"))
-                } finally { bitmap.recycle() }
+                    val target = File(output, "${names[index]}.png")
+                    if (bitmap !== decoded || !canReuseCloudPng(temporary, bitmap) || !temporary.renameTo(target)) {
+                        writeBitmap(bitmap, target)
+                    }
+                } finally { if (bitmap !== decoded) bitmap.recycle() }
                 writeMesh(mesh, File(output, "${names[index]}.depth"))
             } finally { temporary.delete() }
         }
@@ -327,6 +332,24 @@ internal object LocalSpatialRepository {
 
     private fun writeBitmap(bitmap: Bitmap, file: File) {
         file.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+    }
+
+    /** The cache renderer uses BitmapFactory, while Coil can resize, orient or convert a download. */
+    private fun canReuseCloudPng(source: File, prepared: Bitmap): Boolean {
+        if (source.length() > prepared.byteCount) return false
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(source.path, bounds)
+        if (bounds.outMimeType != "image/png" || bounds.outWidth != prepared.width ||
+            bounds.outHeight != prepared.height || bounds.outWidth !in 1..2048 || bounds.outHeight !in 1..2048) return false
+        // BitmapFactory can return pixels for a truncated stream. Keep normalizing such downloads.
+        if (source.length() < 12 || !RandomAccessFile(source, "r").use {
+            it.seek(it.length() - 12)
+            it.readInt() == 0 && it.readInt() == 0x49454e44 && it.readInt() == 0xae426082.toInt() // IEND + CRC
+        }) return false
+        val cached = BitmapFactory.decodeFile(source.path) ?: return false
+        return try {
+            (android.os.Build.VERSION.SDK_INT < 26 || cached.colorSpace == prepared.colorSpace) && cached.sameAs(prepared)
+        } finally { cached.recycle() }
     }
 
     private fun writeMesh(mesh: DepthMesh, file: File) {
@@ -370,13 +393,17 @@ internal object LocalSpatialRepository {
 }
 
 /** Coil applies EXIF orientation; bound decoding without upscaling already-small layer assets. */
-internal suspend fun decodeLocalWallpaper(context: Context, file: File): Bitmap {
+internal suspend fun decodeLocalWallpaper(context: Context, file: File): Bitmap =
+    copyArgb(decodeWallpaperDrawable(context, file))
+
+private fun copyArgb(bitmap: Bitmap): Bitmap =
+    bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: throw IOException("Cannot copy wallpaper")
+
+/** The drawable belongs to Coil. Callers may read its bitmap but must not recycle it. */
+private suspend fun decodeWallpaperDrawable(context: Context, file: File): Bitmap {
     val result = context.imageLoader.execute(ImageRequest.Builder(context).data(file)
         .size(2048, 2048).scale(Scale.FIT).precision(Precision.INEXACT).allowHardware(false)
         .memoryCachePolicy(CachePolicy.DISABLED).diskCachePolicy(CachePolicy.DISABLED).build()) as? SuccessResult
         ?: throw IOException("Cannot decode wallpaper")
-    val decoded = (result.drawable as? BitmapDrawable)?.bitmap ?: throw IOException("Unsupported image")
-    val bitmap = decoded.copy(Bitmap.Config.ARGB_8888, false) ?: throw IOException("Cannot copy wallpaper")
-    // The drawable is owned by this uncached request, but leave its lifetime to Coil/GC.
-    return bitmap
+    return (result.drawable as? BitmapDrawable)?.bitmap ?: throw IOException("Unsupported image")
 }

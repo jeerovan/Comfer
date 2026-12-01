@@ -9,12 +9,18 @@ import android.os.Looper
 import android.os.Vibrator
 import android.app.Application
 import androidx.lifecycle.ViewModelStore
+import androidx.work.Constraints
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeout
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.*
 import org.junit.Test
@@ -138,6 +144,55 @@ class Release53RecurrenceTest {
             .get(15, TimeUnit.SECONDS)
         assertEquals(1, work.size)
         assertFalse(work.single().state.isFinished)
+    }
+
+    @Test fun migratedWallpaperScheduleSurvivesRepeatedSetupWithoutRescheduling() = runBlocking {
+        check(context.packageName.endsWith(".notificationtest"))
+        val app = context.applicationContext as ComferApp
+        val manager = WorkManager.getInstance(context)
+        val workName = "ImageWorker"
+        val legacy = PeriodicWorkRequestBuilder<ImageWorker>(15, TimeUnit.MINUTES)
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .build()
+        manager.enqueueUniquePeriodicWork(workName, ExistingPeriodicWorkPolicy.UPDATE, legacy)
+            .result.get(15, TimeUnit.SECONDS)
+        fun current() = manager.getWorkInfosForUniqueWork(workName).get(15, TimeUnit.SECONDS)
+            .single { !it.state.isFinished }
+        val old = current()
+        app.scheduleImageWorker().join()
+        val migrated = withTimeout(15_000) {
+            manager.getWorkInfosForUniqueWorkFlow(workName).first { items ->
+                items.any { !it.state.isFinished && it.constraints.requiresBatteryNotLow() &&
+                    it.constraints.requiredNetworkType == NetworkType.NOT_REQUIRED &&
+                    it.periodicityInfo?.repeatIntervalMillis == TimeUnit.MINUTES.toMillis(20) }
+            }.single { !it.state.isFinished }
+        }
+        assertEquals("Migration must retain the periodic work identity", old.id, migrated.id)
+        assertTrue(migrated.generation > old.generation)
+        val retries = List(3) { app.scheduleImageWorker() }
+        retries.forEach { it.join() }
+        val unchanged = current()
+        assertEquals(migrated.id, unchanged.id)
+        assertEquals("Repeated startup must retain the already migrated job generation",
+            migrated.generation, unchanged.generation)
+    }
+
+    @Test fun cancelledWallpaperWorkIsRegisteredAgainOnSetup() = runBlocking {
+        check(context.packageName.endsWith(".notificationtest"))
+        val app = context.applicationContext as ComferApp
+        val manager = WorkManager.getInstance(context)
+        manager.cancelUniqueWork("ImageWorker").result.get(15, TimeUnit.SECONDS)
+        try {
+            assertTrue(manager.getWorkInfosForUniqueWork("ImageWorker").get(15, TimeUnit.SECONDS)
+                .none { !it.state.isFinished })
+        } finally {
+            app.scheduleImageWorker().join()
+        }
+        val restored = manager.getWorkInfosForUniqueWork("ImageWorker").get(15, TimeUnit.SECONDS)
+            .single { !it.state.isFinished }
+        assertEquals(TimeUnit.MINUTES.toMillis(20), restored.periodicityInfo?.repeatIntervalMillis)
+        assertTrue(restored.constraints.requiresBatteryNotLow())
+        assertEquals(NetworkType.NOT_REQUIRED, restored.constraints.requiredNetworkType)
     }
 
     @Test fun launcherServiceLookupIsDeferredUntilBackgroundInventoryLoad() {

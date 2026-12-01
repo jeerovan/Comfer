@@ -139,9 +139,14 @@ fun ManageLayersScreen(viewModel: AppInfoViewModel) {
             AppInfoManager.REST_APPS_LIST_NAME to restListState
         )
     }
-    // Stable sorted lists
+    val quickApps = remember(uiState.quickApps, alphabeticalOrder) {
+        uiState.quickApps.orderedForDisplay(alphabeticalOrder)
+    }
+    val ghostApps = remember(uiState.restApps, alphabeticalOrder) {
+        uiState.restApps.orderedForDisplay(alphabeticalOrder)
+    }
     val primaryApps = remember(uiState.primaryApps, alphabeticalOrder) {
-        if (alphabeticalOrder) uiState.primaryApps.sortedBy { it.label } else uiState.primaryApps
+        uiState.primaryApps.orderedForDisplay(alphabeticalOrder)
     }
 
     val foldersCount = remember(uiState.folderApps) { uiState.folderApps.size }
@@ -253,8 +258,8 @@ fun ManageLayersScreen(viewModel: AppInfoViewModel) {
             ) {
                 AppListColumn(
                     title = "⚡",
-                    apps = uiState.quickApps,
-                    canReOrder = true,
+                    apps = quickApps,
+                    canReOrder = !alphabeticalOrder,
                     listState = listStates[AppInfoManager.QUICK_APPS_LIST_NAME]!!,
                     modifier = Modifier.weight(1f),
                     listName = AppInfoManager.QUICK_APPS_LIST_NAME,
@@ -396,8 +401,8 @@ fun ManageLayersScreen(viewModel: AppInfoViewModel) {
                 }
                 AppListColumn(
                     title = "👻",
-                    apps = uiState.restApps,
-                    canReOrder = true,
+                    apps = ghostApps,
+                    canReOrder = !alphabeticalOrder,
                     listState = listStates[AppInfoManager.REST_APPS_LIST_NAME]!!,
                     modifier = Modifier.weight(1f),
                     listName = AppInfoManager.REST_APPS_LIST_NAME,
@@ -697,6 +702,7 @@ fun AppListColumn(
                         shape = iconShape,
                         color = Color.Transparent,
                         modifier = Modifier
+                            .testTag("manage-app:$listName:${app.packageName}")
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null

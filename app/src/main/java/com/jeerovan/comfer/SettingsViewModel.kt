@@ -171,6 +171,7 @@ data class LauncherSettingsUiState(
     val wallpaperMotionEnabled: Boolean = true,
     val isBatterySaver: Boolean = false,
     val wallpaperDirectory: String? = null,
+    val showBuiltInBattery: Boolean = false,
 )
 
 class SettingsViewModel(application: Application) : AndroidViewModel(application) {
@@ -191,6 +192,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 state.wallpaperMotionEnabled,
                 state.isBatterySaver,
                 state.wallpaperDirectory,
+                showBuiltInBattery = !state.hasCustomWidgets && "battery" in state.widgetIds,
             )
         }
         .distinctUntilChanged()

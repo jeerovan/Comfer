@@ -86,6 +86,7 @@ class ProSettingsBackSoundTest {
                             MaterialTheme {
                                 Box(Modifier.fillMaxSize().testTag("pro-sound-home")) {
                                     QuickListOverlay(emptyList(), emptyMap(), manager, host, emptyList(), model,
+                                        batteryState = rememberBatteryState(enabled = false),
                                         onSwipeUp = {}, onSwipeRight = {}, onSwipeLeft = {},
                                         onShowSearch = {}, onDoubleTap = {})
                                 }

@@ -16,8 +16,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 const val saveCrashes = false
 const val saveLogs = false
@@ -45,6 +48,7 @@ class ComferApp : Application(), ImageLoaderFactory, Configuration.Provider {
         )
     }
     private var initializationJob: Job? = null
+    private val wallpaperScheduleMutex = Mutex()
 
     override fun onCreate() {
         super.onCreate()
@@ -117,7 +121,7 @@ class ComferApp : Application(), ImageLoaderFactory, Configuration.Provider {
     // WorkManager builds Room and acquires system services synchronously. Keep
     // normal optional setup off Main, independently of the startup data gate.
     // A cold OS job may initialize on demand through Configuration.Provider first.
-    internal fun scheduleImageWorker(setup: () -> Unit = ::setupImageWorker): Job =
+    internal fun scheduleImageWorker(setup: suspend () -> Unit = ::setupImageWorker): Job =
         appScope.launch {
             try {
                 setup()
@@ -154,7 +158,7 @@ class ComferApp : Application(), ImageLoaderFactory, Configuration.Provider {
         return isWorkManagerRuntimeSupported(Build.VERSION.SDK_INT, hasNamespaceMethod)
     }
 
-    private fun setupImageWorker() {
+    private suspend fun setupImageWorker() {
         if (!workManagerRuntimeAvailable()) {
             Log.e(
                 "ComferApp",
@@ -168,10 +172,6 @@ class ComferApp : Application(), ImageLoaderFactory, Configuration.Provider {
             .setRequiresBatteryNotLow(true)
             .build()
 
-        val periodicWorkRequest = PeriodicWorkRequestBuilder<ImageWorker>(20, TimeUnit.MINUTES)
-            .setConstraints(constraints)
-            .build()
-
         val workManager = try {
             WorkManager.getInstance(applicationContext)
         } catch (linkageError: LinkageError) {
@@ -181,12 +181,23 @@ class ComferApp : Application(), ImageLoaderFactory, Configuration.Provider {
             return
         }
 
-        workManager.enqueueUniquePeriodicWork(
-            "ImageWorker",
-            // Update existing installations too, without restarting the interval.
-            ExistingPeriodicWorkPolicy.UPDATE,
-            periodicWorkRequest
-        )
+        val interval = TimeUnit.MINUTES.toMillis(20)
+        val cadence = WorkInfo.PeriodicityInfo(interval, interval)
+        val name = "ImageWorker"
+        wallpaperScheduleMutex.withLock {
+            val registered = workManager.getWorkInfosForUniqueWorkFlow(name).first().any { work ->
+                !work.state.isFinished && ImageWorker::class.java.name in work.tags &&
+                    work.constraints == constraints && work.periodicityInfo == cadence && work.initialDelayMillis == 0L
+            }
+            if (registered) return@withLock
+
+            // UPDATE preserves the original cadence for an older schedule, but even
+            // an identical UPDATE replaces the Android job with a new generation.
+            val request = PeriodicWorkRequestBuilder<ImageWorker>(interval, TimeUnit.MILLISECONDS)
+                .setConstraints(constraints)
+                .build()
+            workManager.enqueueUniquePeriodicWork(name, ExistingPeriodicWorkPolicy.UPDATE, request).await()
+        }
     }
 
     // App-scoped singleton: the 3 AppWidgetHosts + AppWidgetManager are created

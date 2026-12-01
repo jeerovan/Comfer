@@ -1869,11 +1869,12 @@ data class IntRect(val left: Int, val top: Int, val right: Int, val bottom: Int)
 }
 
 @Composable
-fun rememberBatteryState(): State<BatteryState> {
-    // Use ApplicationContext to avoid Activity leaks and decouple from Activity lifecycle
+fun rememberBatteryState(enabled: Boolean): State<BatteryState> {
+    if (!enabled) return remember { mutableStateOf(BatteryState(-1, false)) }
     val context = LocalContext.current.applicationContext
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
 
-    return produceState(initialValue = BatteryState(-1, false), key1 = context) {
+    return produceState(initialValue = BatteryState(-1, false), key1 = context, key2 = lifecycle) {
         // callbackFlow adapts the callback-based BroadcastReceiver to a Coroutine Flow
         val batteryFlow = callbackFlow {
             val receiver = object : BroadcastReceiver() {
@@ -1910,28 +1911,15 @@ fun rememberBatteryState(): State<BatteryState> {
                     // Ignore exceptions during unregistration (e.g., if system service is dead)
                 }
             }
-        }.flowOn(Dispatchers.IO) // CRITICAL: Moves register/unregister/onReceive ops to background thread
+        }.flowOn(Dispatchers.IO) // Register and unregister on IO. Android delivers onReceive on Main.
 
-        // Collect the flow on the Main dispatcher (default for produceState) to update State safely
-        batteryFlow.collect { newState ->
-            value = newState
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            batteryFlow.collect { value = it }
         }
     }
 }
 
 
-
-@Composable
-fun BatteryStatus(
-    settings: SettingsUiState,
-    foregroundColor: Color,
-    showBorder: Boolean,
-    backgroundColor: Color = Color.Black,
-    glassBackground: Color? = null
-) {
-    val batteryState by rememberBatteryState()
-    BatteryStatusContent(settings, foregroundColor, showBorder, batteryState, glassBackground)
-}
 
 @Composable
 internal fun BatteryStatusContent(
@@ -2118,6 +2106,7 @@ fun QuickListOverlay(apps: List<AppInfo>,
                      mainWidgetHost: AppWidgetHost,
                      notificationPackages: List<String>,
                      settingsModel: SettingsViewModel,
+                     batteryState: State<BatteryState>,
                      onSwipeUp: () -> Unit,
                      onSwipeRight: () -> Unit,
                      onSwipeLeft: () -> Unit,
@@ -2128,7 +2117,7 @@ fun QuickListOverlay(apps: List<AppInfo>,
     val configuration = LocalConfiguration.current
     var iconSize by remember { mutableStateOf(48.dp) }
     var iconShape: Shape by remember { mutableStateOf(CircleShape)}
-    var isDefault by remember { mutableStateOf(false) }
+    var isDefault by remember { mutableStateOf<Boolean?>(null) }
     val quickAppsGestureKey = HomeGuideStep.SWIPE_UP.preferenceKey
     val settingsLongPressKey = HomeGuideStep.SETTINGS.preferenceKey
     val widgetsLongPressKey = HomeGuideStep.WIDGETS.preferenceKey
@@ -2144,7 +2133,7 @@ fun QuickListOverlay(apps: List<AppInfo>,
     var inboxGestureShown by remember { mutableStateOf(true) }
     val inboxGestureKey = HomeGuideStep.INBOX.preferenceKey
     var feedbackShown by remember { mutableStateOf(true)}
-    var canShowGuide by remember { mutableStateOf(false) }
+    var guidePreferencesLoaded by remember { mutableStateOf(false) }
     val settings by settingsModel.uiState.collectAsState()
 
     var activeFolderId by remember { mutableStateOf<String?>(null) }
@@ -2163,9 +2152,17 @@ fun QuickListOverlay(apps: List<AppInfo>,
         handleStartActivity(context,intent,null)
     }
 
-    LaunchedEffect(Unit) {
-        withContext(Dispatchers.IO) {
-            isDefault = isDefaultLauncher(context)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner, context, settingsModel) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            isDefault = null
+            guidePreferencesLoaded = false
+            launch {
+                isDefault = withContext(Dispatchers.IO) { isDefaultLauncher(context) }
+            }
+            StartupCoordinator.awaitReady()
+            iconSize = PreferenceManager.getIconSize(context).dp
+            iconShape = PreferenceManager.getIconShape(context)
             quickGestureShown = settingsModel.isStepGuideShown(context,quickAppsGestureKey)
             settingsLongPressShown = settingsModel.isStepGuideShown(context, settingsLongPressKey)
             widgetsLongPressShown = settingsModel.isStepGuideShown(context,widgetsLongPressKey)
@@ -2174,34 +2171,14 @@ fun QuickListOverlay(apps: List<AppInfo>,
             widgetClockLongPressShown = settingsModel.isStepGuideShown(context,widgetClockLongPressKey)
             inboxGestureShown = settingsModel.isStepGuideShown(context, inboxGestureKey)
             feedbackShown = PreferenceManager.getFeedbackDialogShown(context)
+            guidePreferencesLoaded = true
         }
-        canShowGuide = true
     }
 
-    val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) {
                 activeFolderId = null; workspaceOpen = false; pendingModule = null
-            }
-            if (event == Lifecycle.Event.ON_RESUME) {
-                lifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
-                    val newIconSize = PreferenceManager.getIconSize(context).dp
-                    val newIconShape = PreferenceManager.getIconShape(context)
-                    withContext(Dispatchers.Main) {
-                        iconSize = newIconSize
-                        iconShape = newIconShape
-                    }
-                    quickGestureShown = settingsModel.isStepGuideShown(context,quickAppsGestureKey)
-                    settingsLongPressShown = settingsModel.isStepGuideShown(context, settingsLongPressKey)
-                    widgetsLongPressShown = settingsModel.isStepGuideShown(context,widgetsLongPressKey)
-                    recentAppsGestureShown = settingsModel.isStepGuideShown(context,recentAppsGestureKey)
-                    widgetClockTapShown = settingsModel.isStepGuideShown(context,widgetClockTapKey)
-                    widgetClockLongPressShown = settingsModel.isStepGuideShown(context,widgetClockLongPressKey)
-                    inboxGestureShown = settingsModel.isStepGuideShown(context, inboxGestureKey)
-                    feedbackShown = PreferenceManager.getFeedbackDialogShown(context)
-                    isDefault = isDefaultLauncher(context)
-                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -2230,7 +2207,7 @@ fun QuickListOverlay(apps: List<AppInfo>,
             context.startActivity(webIntent)
         }
     }
-    if (!feedbackShown && isDefault)
+    if (guidePreferencesLoaded && !feedbackShown && isDefault == true)
         FeedbackDialog(
         {onFeedbackDismiss()},
         {onFeedbackRateIt()}
@@ -2277,8 +2254,8 @@ fun QuickListOverlay(apps: List<AppInfo>,
         if (widgetClockLongPressShown) add(HomeGuideStep.CLOCK_LONG_PRESS)
         if (inboxGestureShown) add(HomeGuideStep.INBOX)
     }
-    val activeGuide by rememberUpdatedState(if (canShowGuide && !showWidgetSettings && activeFolderId == null && !workspaceOpen && pendingModule == null &&
-        (feedbackShown || !isDefault)) nextHomeGuideStep(
+    val activeGuide by rememberUpdatedState(if (guidePreferencesLoaded && isDefault != null && !showWidgetSettings && activeFolderId == null && !workspaceOpen && pendingModule == null &&
+        (feedbackShown || isDefault == false)) nextHomeGuideStep(
         completed = completedGuides,
         hasClock = !settings.hasCustomWidgets && "time" in settings.widgetIds,
     ) else null)
@@ -2438,11 +2415,11 @@ fun QuickListOverlay(apps: List<AppInfo>,
                                 onTemperatureChanged = settingsModel::setWeatherTemperature,
                                 glassBackground = glassBackground,
                             )
-                            "battery" -> BatteryStatus(
+                            "battery" -> BatteryStatusContent(
                                 settings,
                                 foregroundColor,
                                 showBorder = editMode,
-                                backgroundColor,
+                                batteryState = batteryState.value,
                                 glassBackground = glassBackground)
                             "notifications" -> NotificationIconRow(
                                 settings = settings,
@@ -2588,7 +2565,7 @@ fun QuickListOverlay(apps: List<AppInfo>,
                             verticalArrangement = Arrangement.spacedBy(16.dp),
                             modifier = Modifier.padding(bottom = 64.dp)
                         ) {
-                            if (!isDefault) {
+                            if (isDefault == false) {
                                 OutlinedButton(
                                     onClick = { openDefaultLauncherSettings() },
                                     border = null,
@@ -3975,20 +3952,19 @@ fun LauncherScreen(appInfoViewModel: AppInfoViewModel,
 
     val appInfoUiState by appInfoViewModel.launcherAppsState.collectAsState()
     val settingInfoUiState by settingsViewModel.launcherSettingsState.collectAsState()
+    val batteryState = rememberBatteryState(settingInfoUiState.showBuiltInBattery)
     val mainUiState by mainViewModel.uiState.collectAsState()
     val notifications by MyNotificationListenerService.activeNotifications.collectAsState()
 
-    val quickApps = appInfoUiState.quickApps
+    val quickApps = remember(appInfoUiState.quickApps, settingInfoUiState.arrangeInAlphabeticalOrder) {
+        appInfoUiState.quickApps.orderedForDisplay(settingInfoUiState.arrangeInAlphabeticalOrder)
+    }
     val primaryApps = appInfoUiState.primaryApps
     val hiddenApps = appInfoUiState.restApps
     val folders = appInfoUiState.folderApps
 
     val sortedPrimaryApps = remember(primaryApps, settingInfoUiState.arrangeInAlphabeticalOrder) {
-        if (settingInfoUiState.arrangeInAlphabeticalOrder) {
-            primaryApps.sortedBy { it.label }
-        } else {
-            primaryApps
-        }
+        primaryApps.orderedForDisplay(settingInfoUiState.arrangeInAlphabeticalOrder)
     }
     val searchableApps = remember(primaryApps, hiddenApps) {
         primaryApps.filterNot { it.packageName.startsWith("folder") } + hiddenApps
@@ -4162,6 +4138,7 @@ fun LauncherScreen(appInfoViewModel: AppInfoViewModel,
                 widgetHosts.mainHost,
                 notificationPackages = notificationPackages,
                 settingsModel = settingsViewModel,
+                batteryState = batteryState,
                 onSwipeUp = {
                     // Set transitions for vertical exit, then hide
                     enterTransition = slideDownEnter
