@@ -321,4 +321,8 @@
     <string name="title_glass_effect">ဖန်သားအကျိုးသက်ရောက်မှု</string>
     <string name="widget_resize_height">%1$s ၏ အမြင့်ကို ပြောင်းရန်</string>
     <string name="widget_reset_height">အမြင့်ကို မူလအတိုင်း ပြန်ထားရန်</string>
+    <string name="refresh_app_icons">အက်ပ်အိုင်ကွန်များကို ပြန်လည်ဖွင့်ပါ</string>
+    <string name="refreshing_app_icons">အိုင်ကွန်များကို ပြန်လည်ရယူနေသည်…</string>
+    <string name="app_icons_refreshed">အိုင်ကွန်များကို ပြန်လည်ရယူပြီးပါပြီ</string>
+    <string name="app_icons_refresh_failed">အိုင်ကွန်များကို ပြန်လည်ရယူ၍ မရပါ။ ထပ်စမ်းရန် နှိပ်ပါ။</string>
 </resources>

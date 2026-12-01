@@ -3950,6 +3950,7 @@ fun LauncherScreen(appInfoViewModel: AppInfoViewModel,
 
     LaunchedEffect(mainUiState.iconVersion, // after changing background, update app icons.
         settingInfoUiState.appListsVersion, // after modifying app list: quick list <-> primary list (in or between)
+        settingInfoUiState.appDrawerLayout,
         settingInfoUiState.showThemedIcons,
         settingInfoUiState.autoWallpapers,
         settingInfoUiState.monochrome,

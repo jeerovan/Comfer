@@ -45,6 +45,12 @@ object AppIconCache {
     private var revision = 0L
     private var packageSequence = 0
 
+    // Scheduling hints only. The actual lookup still checks the component, user,
+    // APK paths and current configuration. Quick's separate tier is already protected.
+    @Synchronized
+    internal fun drawerPackagesInCache(): Set<String> =
+        other.snapshot().keys.mapTo(HashSet()) { it.packageName }
+
     @Synchronized
     internal fun preferQuick(keys: List<Key>) {
         val preferred = keys.take(MAX_QUICK_APPS).toSet()

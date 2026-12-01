@@ -322,4 +322,8 @@
     <string name="title_glass_effect">Şüşə effekti</string>
     <string name="widget_resize_height">%1$s hündürlüyünü dəyiş</string>
     <string name="widget_reset_height">Hündürlüyü sıfırla</string>
+    <string name="refresh_app_icons">Tətbiq nişanlarını yenilə</string>
+    <string name="refreshing_app_icons">Nişanlar yenilənir…</string>
+    <string name="app_icons_refreshed">Nişanlar yeniləndi</string>
+    <string name="app_icons_refresh_failed">Nişanları yeniləmək mümkün olmadı. Yenidən cəhd etmək üçün toxunun.</string>
 </resources>

@@ -321,4 +321,8 @@
     <string name="title_glass_effect">Effet de verre</string>
     <string name="widget_resize_height">Modifier la hauteur de %1$s</string>
     <string name="widget_reset_height">Réinitialiser la hauteur</string>
+    <string name="refresh_app_icons">Actualiser les icônes des applications</string>
+    <string name="refreshing_app_icons">Actualisation des icônes…</string>
+    <string name="app_icons_refreshed">Icônes actualisées</string>
+    <string name="app_icons_refresh_failed">Impossible d’actualiser les icônes. Appuyez pour réessayer.</string>
 </resources>

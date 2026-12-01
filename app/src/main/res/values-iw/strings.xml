@@ -321,4 +321,8 @@
     <string name="title_glass_effect">אפקט זכוכית</string>
     <string name="widget_resize_height">שינוי הגובה של %1$s</string>
     <string name="widget_reset_height">איפוס הגובה</string>
+    <string name="refresh_app_icons">רענון סמלי האפליקציות</string>
+    <string name="refreshing_app_icons">הסמלים מתרעננים…</string>
+    <string name="app_icons_refreshed">הסמלים רועננו</string>
+    <string name="app_icons_refresh_failed">לא ניתן לרענן את הסמלים. יש להקיש כדי לנסות שוב.</string>
 </resources>

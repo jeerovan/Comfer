@@ -321,4 +321,8 @@
     <string name="title_glass_effect">Hiệu ứng kính</string>
     <string name="widget_resize_height">Thay đổi chiều cao của %1$s</string>
     <string name="widget_reset_height">Đặt lại chiều cao</string>
+    <string name="refresh_app_icons">Làm mới biểu tượng ứng dụng</string>
+    <string name="refreshing_app_icons">Đang làm mới biểu tượng…</string>
+    <string name="app_icons_refreshed">Đã làm mới biểu tượng</string>
+    <string name="app_icons_refresh_failed">Không thể làm mới biểu tượng. Nhấn để thử lại.</string>
 </resources>

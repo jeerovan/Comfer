@@ -321,4 +321,8 @@
     <string name="title_glass_effect">Cam efekti</string>
     <string name="widget_resize_height">%1$s yüksekliğini değiştir</string>
     <string name="widget_reset_height">Yüksekliği sıfırla</string>
+    <string name="refresh_app_icons">Uygulama simgelerini yenile</string>
+    <string name="refreshing_app_icons">Simgeler yenileniyor…</string>
+    <string name="app_icons_refreshed">Simgeler yenilendi</string>
+    <string name="app_icons_refresh_failed">Simgeler yenilenemedi. Tekrar denemek için dokunun.</string>
 </resources>

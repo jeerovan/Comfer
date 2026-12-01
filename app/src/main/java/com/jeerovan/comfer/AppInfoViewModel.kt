@@ -40,7 +40,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.merge
-import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -52,6 +51,8 @@ import android.content.pm.LauncherActivityInfo
 import android.content.pm.LauncherApps
 import android.os.UserHandle
 import android.os.UserManager
+import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -150,7 +151,7 @@ suspend fun getAppInfo(
 
         val (loadedDrawable, appLabel) = withContext(packageManagerDispatcher) {
             val customIcon = if (iconPackPackage != null) {
-                IconPackManager.getCustomIcon(context, info.componentName)
+                IconPackManager.getCustomIcon(context, info.componentName, iconPackPackage)
             } else null
             // A zero density forces the PackageItemInfo.loadIcon fallback. Samsung
             // Android 11 crashed natively in that path (AssetManager2::FindEntry).
@@ -384,7 +385,7 @@ fun generateFolderForeground(
         miniBitmap.recycle()
     }
 
-    return BitmapDrawable(context.resources, bitmap)
+    return LauncherIconBitmap(context.resources, bitmap)
 }
 
 /**
@@ -524,7 +525,7 @@ class AppInfoViewModel(application: Application) : AndroidViewModel(application)
                         }
                     }
                     inventoryRefreshTracker.requestReload()
-                    trySend(Unit)
+                    trySend(packageNames.toSet() to user?.hashCode())
                 }
                 val callback = object : LauncherApps.Callback() {
                     override fun onPackageAdded(packageName: String, user: UserHandle) { requestInventoryRefresh(listOf(packageName), user) }
@@ -542,6 +543,13 @@ class AppInfoViewModel(application: Application) : AndroidViewModel(application)
                     // Unregister is safe to call here
                     launcherApps.unregisterCallback(callback)
                 }
+    }.buffer(Channel.UNLIMITED).map { (packages, profile) ->
+        if (PreferenceManager.getIconPack(getApplication()) in packages) {
+            IconPackManager.invalidate()
+            RenderedIconCache.invalidatePack(getApplication())
+        } else {
+            RenderedIconCache.remove(getApplication(), packages, profile)
+        }
     }.flowOn(packageManagerDispatcher)
 
     fun reloadList() {
@@ -549,8 +557,7 @@ class AppInfoViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private suspend fun observeRefreshRequests() {
-        merge(packageChanges(), refreshRequests)
-            .onStart { emit(Unit) }
+        merge(packageChanges(), refreshRequests, RenderedIconCache.requests.map { Unit })
             .collectLatest {
                 val generation = refreshGeneration.incrementAndGet()
                 // Cancel the old generation immediately, then coalesce callback
@@ -562,7 +569,9 @@ class AppInfoViewModel(application: Application) : AndroidViewModel(application)
                 val traceName = "appRefresh:$generation"
                 PerformanceTrace.beginAsync(traceName, traceCookie)
                 try {
-                    refreshAppLists(generation, inventoryRequest)
+                    val epoch = RenderedIconCache.requests.value
+                    val ok = refreshAppLists(generation, inventoryRequest)
+                    RenderedIconCache.finished(epoch, ok)
                 } finally {
                     PerformanceTrace.endAsync(traceName, traceCookie)
                     PerformanceTrace.appRefreshFinished()
@@ -578,6 +587,20 @@ class AppInfoViewModel(application: Application) : AndroidViewModel(application)
         if (isCurrentGeneration(generation)) {
             _uiState.update(update)
         }
+    }
+
+    /** Snapshot one appearance for a placement change or inventory generation, on a worker. */
+    private class DisplayStyle(context: Context) {
+        val themed = PreferenceManager.getThemedIcons(context) &&
+            (PreferenceManager.getAutoWallpapers(context) || PreferenceManager.getMonochrome(context))
+        val colors = PreferenceManager.getThemedColors(context)
+        val light = PreferenceManager.isLightHour(context)
+        val appearance = IconAppearance(context, PreferenceManager.getIconPack(context), themed, colors, light)
+        private val dp = PreferenceManager.getIconSize(context)
+        private val density = context.resources.displayMetrics.density
+        private val circular = PreferenceManager.getAppDrawerLayout(context) == "circular"
+
+        fun edge(primary: Boolean) = launcherBitmapEdge(dp + if (primary && circular) 30 else 0, density)
     }
 
     private suspend fun refreshAppLists(
@@ -689,14 +712,19 @@ class AppInfoViewModel(application: Application) : AndroidViewModel(application)
             // --- Stage 3: Load App Info / Icons Concurrently ---
             PerformanceTrace.counter("launcherActivities", allActivitiesMap.size)
             PerformanceTrace.resetIconLoads()
-            val autoWallpapers = PreferenceManager.getAutoWallpapers(context)
-            val monochrome = PreferenceManager.getMonochrome(context)
-            val showThemedIcons = PreferenceManager.getThemedIcons(context) && (autoWallpapers || monochrome)
-            val themedColors = PreferenceManager.getThemedColors(context)
-            val isLightHour = PreferenceManager.isLightHour(context)
-            val iconPackPackage = PreferenceManager.getIconPack(context)
+            val style = DisplayStyle(context)
+            val showThemedIcons = style.themed
+            val themedColors = style.colors
+            val isLightHour = style.light
+            val iconPackPackage = style.appearance.pack
             val shape = PreferenceManager.getIconShape(context)
 
+            if (reloadInventory) RenderedIconCache.reconcile(context, allActivitiesMap.values)
+            if (iconPackPackage != null) IconPackManager.loadIconPack(context, iconPackPackage)
+            val userSerials = allActivitiesMap.values.map { it.user }.distinct().associateWith {
+                userManager.getSerialNumberForUser(it)
+            }
+            val primaryPackages = finalPrimaryPackageNames.toHashSet()
             val savedFolders = AppInfoManager.getFolders(context)
             // One deferred model per real package for this generation. Folder
             // previews and list membership share the same result, so an app icon
@@ -709,14 +737,9 @@ class AppInfoViewModel(application: Application) : AndroidViewModel(application)
                     return async(iconProcessingDispatcher) {
                         iconLoadSemaphore.withPermit {
                             allActivitiesMap[packageName]?.let { activityInfo ->
-                                createAppInfo(
-                                    context,
-                                    activityInfo,
-                                    showThemedIcons,
-                                    themedColors,
-                                    isLightHour,
-                                    iconPackPackage
-                                )
+                                val edge = style.edge(packageName in primaryPackages)
+                                loadRenderedApp(context, activityInfo, style.appearance, userSerials.getValue(activityInfo.user),
+                                    edge, showThemedIcons, themedColors, isLightHour)
                             }
                         }
                     }.also { appInfoJobs[packageName] = it }
@@ -777,6 +800,17 @@ class AppInfoViewModel(application: Application) : AndroidViewModel(application)
             }
 
             // 2. Primary Apps
+            if (iconPackPackage == null) {
+                val resident = AppIconCache.drawerPackagesInCache()
+                if (resident.isNotEmpty()) {
+                    // Resolve cache hits before a scan of the misses can evict them.
+                    // Folder members share these same jobs. Publication below keeps saved order.
+                    val cachedMembers = finalPrimaryPackageNames.flatMap { name ->
+                        savedFolders[name]?.packages ?: listOf(name)
+                    }.filter { it in resident }.distinct()
+                    cachedMembers.map(::appInfoJob).awaitAll()
+                }
+            }
             val primaryApps = mapPackagesToAppInfo(finalPrimaryPackageNames.toSet().toList())
 
             publishIfCurrent(generation) {
@@ -797,10 +831,47 @@ class AppInfoViewModel(application: Application) : AndroidViewModel(application)
                 it.copy(restApps = restApps, folderApps = resolvedFolders.toMap(), folders = savedFolders)
             }
 
+            true
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e("AppInfoViewModel", e.toString())
+            false
+        }
+    }
+
+    private suspend fun loadRenderedApp(
+        context: Context, info: LauncherActivityInfo, appearance: IconAppearance, serial: Long,
+        edge: Int, themed: Boolean, colors: WallpaperThemeColors, light: Boolean,
+    ): AppInfo? {
+        var source: AppInfo? = null
+        return try {
+            val key = appearance.key(info, serial, edge)
+            val build: suspend () -> Bitmap? = {
+                source = createAppInfo(context, info, themed, colors, light, appearance.pack)
+                source?.renderIcon(edge)
+            }
+            val bitmap = if (appearance.pack == null || IconPackManager.isLoaded(appearance.pack)) {
+                RenderedIconCache.obtain(context, key, edge, build)
+            } else build()
+            if (bitmap == null) {
+                RenderedIconCache.reportFailure()
+                return source
+            }
+            val label = source?.label ?: withContext(packageManagerDispatcher) { info.label.toString().trim() }
+            val art = LauncherIconBitmap(context.resources, bitmap)
+            AppInfo(null, art, label, 1f, info.componentName.packageName, art, info.componentName, info.user)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: OutOfMemoryError) {
+            RenderedIconCache.reportFailure()
+            RenderedIconCache.releaseMemory()
+            AppIconCache.clearCache()
+            source
+        } catch (e: RuntimeException) {
+            RenderedIconCache.reportFailure()
+            // A broken package or drawable must not suppress the other launcher activities.
+            source ?: createAppInfo(context, info, themed, colors, light, appearance.pack)
         }
     }
 
@@ -1025,9 +1096,21 @@ class AppInfoViewModel(application: Application) : AndroidViewModel(application)
             return AppMoveResult.QUICK_FULL
         }
 
+        val context: Context = getApplication()
+        val style = DisplayStyle(context)
+        val targetEdge = style.edge(toListName == AppInfoManager.PRIMARY_APPS_LIST_NAME)
+        val placedApps = appsToMove.map { app ->
+            val activity = activityInventory[app.packageName]
+            val artwork = app.foreground as? LauncherIconBitmap
+            if (activity == null || artwork?.bitmap?.width == targetEdge) app
+            else iconLoadSemaphore.withPermit {
+                loadRenderedApp(context, activity, style.appearance, userManager.getSerialNumberForUser(activity.user),
+                    targetEdge, style.themed, style.colors, style.light) ?: app
+            }
+        }
         fun transferredList(listName: String, existing: List<AppInfo>): List<AppInfo> = when (listName) {
             fromListName -> existing.filterNot { it.packageName in appsToMovePackageNames }
-            toListName -> appsToMove + existing
+            toListName -> placedApps + existing
             else -> existing
         }
         val newQuickApps = transferredList(AppInfoManager.QUICK_APPS_LIST_NAME, currentState.quickApps)
@@ -1039,7 +1122,6 @@ class AppInfoViewModel(application: Application) : AndroidViewModel(application)
             AppInfoManager.REST_APPS_LIST_NAME to newRestApps,
         ).filter { (name, _) -> name == fromListName || name == toListName }
             .associate { (name, apps) -> name to apps.map { it.packageName } }
-        val context: Context = getApplication()
         if (edit == null) {
             AppInfoManager.saveAppPackageLists(context, changes)
         } else {

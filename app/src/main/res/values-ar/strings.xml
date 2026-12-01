@@ -321,4 +321,8 @@
     <string name="title_glass_effect">تأثير زجاجي</string>
     <string name="widget_resize_height">تغيير ارتفاع %1$s</string>
     <string name="widget_reset_height">إعادة ضبط الارتفاع</string>
+    <string name="refresh_app_icons">تحديث أيقونات التطبيقات</string>
+    <string name="refreshing_app_icons">جارٍ تحديث الأيقونات…</string>
+    <string name="app_icons_refreshed">تم تحديث الأيقونات</string>
+    <string name="app_icons_refresh_failed">تعذّر تحديث الأيقونات. انقر لإعادة المحاولة.</string>
 </resources>

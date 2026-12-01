@@ -21,11 +21,13 @@ object IconPackManager {
 
     private val currentState = AtomicReference<IconPackState?>(null)
 
-    // Now a suspend function enforcing Dispatchers.IO
+    private var generation = 0L
+
+    // Only publication is synchronized; parsing an icon pack must never block readers.
     suspend fun loadIconPack(context: Context, packageName: String) = withContext(Dispatchers.IO) {
-        val current = currentState.get()
-        if (current != null && current.packageName == packageName) {
-            return@withContext
+        val request = synchronized(this@IconPackManager) {
+            if (isLoaded(packageName)) return@withContext
+            ++generation
         }
 
         try {
@@ -38,22 +40,26 @@ object IconPackManager {
             val newMap = mutableMapOf<String, String>()
 
             if (appFilterId != 0) {
-                val xpp = res.getXml(appFilterId) // HEAVY DISK/XML I/O
-                var eventType = xpp.eventType
-                while (eventType != XmlPullParser.END_DOCUMENT) {
-                    if (eventType == XmlPullParser.START_TAG && xpp.name == "item") {
-                        val component = xpp.getAttributeValue(null, "component")
-                        val drawableName = xpp.getAttributeValue(null, "drawable")
-                        if (component != null && drawableName != null) {
-                            newMap[component] = drawableName
+                res.getXml(appFilterId).use { xpp ->
+                    var eventType = xpp.eventType
+                    while (eventType != XmlPullParser.END_DOCUMENT) {
+                        if (eventType == XmlPullParser.START_TAG && xpp.name == "item") {
+                            val component = xpp.getAttributeValue(null, "component")
+                            val drawableName = xpp.getAttributeValue(null, "drawable")
+                            if (component != null && drawableName != null) {
+                                newMap[component] = drawableName
+                            }
                         }
+                        eventType = xpp.next()
                     }
-                    eventType = xpp.next()
                 }
             }
 
             // Atomically swap the state. Background threads reading icons instantly see the new map.
-            currentState.set(IconPackState(packageName, res, newMap))
+            synchronized(this@IconPackManager) {
+                if (generation != request) return@withContext
+                currentState.set(IconPackState(packageName, res, newMap))
+            }
 
             withContext(Dispatchers.Main) {
                 PreferenceManager.increaseAppListVersion(context)
@@ -65,13 +71,22 @@ object IconPackManager {
         }
     }
 
+    fun isLoaded(packageName: String) = currentState.get()?.packageName == packageName
+
+    @Synchronized
+    fun invalidate(): Boolean {
+        generation++
+        return currentState.getAndSet(null) != null
+    }
+
     fun unloadIconPack(context: Context) {
-        if (currentState.getAndSet(null) == null) return
+        if (!invalidate()) return
         PreferenceManager.increaseAppListVersion(context)
     }
 
-    suspend fun getCustomIcon(context: Context, componentName: ComponentName): Drawable? = withContext(Dispatchers.IO) {
+    suspend fun getCustomIcon(context: Context, componentName: ComponentName, expectedPackage: String? = null): Drawable? = withContext(Dispatchers.IO) {
         val state = currentState.get() ?: return@withContext null
+        if (expectedPackage != null && state.packageName != expectedPackage) return@withContext null
 
         val componentKey = "ComponentInfo{${componentName.packageName}/${componentName.className}}"
         val drawableName = state.appFilterMap[componentKey] ?: return@withContext null

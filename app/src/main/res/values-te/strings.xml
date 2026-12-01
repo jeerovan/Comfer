@@ -323,4 +323,8 @@
     <string name="title_glass_effect">గాజు ప్రభావం</string>
     <string name="widget_resize_height">%1$s ఎత్తును మార్చండి</string>
     <string name="widget_reset_height">ఎత్తును రీసెట్ చేయండి</string>
+    <string name="refresh_app_icons">యాప్ చిహ్నాలను రిఫ్రెష్ చేయండి</string>
+    <string name="refreshing_app_icons">చిహ్నాలు రిఫ్రెష్ అవుతున్నాయి…</string>
+    <string name="app_icons_refreshed">చిహ్నాలు రిఫ్రెష్ అయ్యాయి</string>
+    <string name="app_icons_refresh_failed">చిహ్నాలను రిఫ్రెష్ చేయలేకపోయాము. మళ్లీ ప్రయత్నించడానికి నొక్కండి.</string>
 </resources>

@@ -321,4 +321,8 @@
     <string name="title_glass_effect">유리 효과</string>
     <string name="widget_resize_height">%1$s 높이 변경</string>
     <string name="widget_reset_height">높이 초기화</string>
+    <string name="refresh_app_icons">앱 아이콘 새로고침</string>
+    <string name="refreshing_app_icons">아이콘 새로고침 중…</string>
+    <string name="app_icons_refreshed">아이콘을 새로고쳤습니다</string>
+    <string name="app_icons_refresh_failed">아이콘을 새로고칠 수 없습니다. 탭하여 다시 시도하세요.</string>
 </resources>

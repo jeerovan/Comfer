@@ -320,4 +320,8 @@
     <string name="title_glass_effect">काँच का प्रभाव</string>
     <string name="widget_resize_height">%1$s की ऊँचाई बदलें</string>
     <string name="widget_reset_height">ऊँचाई रीसेट करें</string>
+    <string name="refresh_app_icons">ऐप आइकन रीफ़्रेश करें</string>
+    <string name="refreshing_app_icons">आइकन रीफ़्रेश हो रहे हैं…</string>
+    <string name="app_icons_refreshed">आइकन रीफ़्रेश हो गए</string>
+    <string name="app_icons_refresh_failed">आइकन रीफ़्रेश नहीं हो सके। फिर कोशिश करने के लिए टैप करें।</string>
 </resources>

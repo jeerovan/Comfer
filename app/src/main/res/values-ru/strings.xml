@@ -321,4 +321,8 @@
     <string name="title_glass_effect">Эффект стекла</string>
     <string name="widget_resize_height">Изменить высоту %1$s</string>
     <string name="widget_reset_height">Сбросить высоту</string>
+    <string name="refresh_app_icons">Обновить значки приложений</string>
+    <string name="refreshing_app_icons">Обновление значков…</string>
+    <string name="app_icons_refreshed">Значки обновлены</string>
+    <string name="app_icons_refresh_failed">Не удалось обновить значки. Нажмите, чтобы повторить.</string>
 </resources>

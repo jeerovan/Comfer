@@ -1496,6 +1496,10 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             }
         }
     }
+    fun refreshAppIcons() {
+        viewModelScope.launch { RenderedIconCache.startRefresh(getApplication()) }
+    }
+
     fun changeIconSize(increase: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
             val currentSize = _uiState.value.iconSize
@@ -1506,6 +1510,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             }
             if (newSize != currentSize) {
                 PreferenceManager.setIconSize(getApplication(), newSize)
+                PreferenceManager.increaseAppListVersion(getApplication())
                 withContext(Dispatchers.Main) {
                     _uiState.update { it.copy(iconSize = newSize) }
                 }

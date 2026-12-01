@@ -97,9 +97,17 @@ class FolderPlacementTest {
                     (if (to == quick) updated.quickApps else updated.primaryApps).any { it.packageName == child }
                 }
             }
+            fun assertDisplaySize(app: AppInfo, extraDp: Int) {
+                val bitmap = (app.foreground as android.graphics.drawable.BitmapDrawable).bitmap
+                val px = (PreferenceManager.getIconSize(context) + extraDp) * context.resources.displayMetrics.density
+                assertTrue("Moved app must use its current display size", bitmap.width >= px.coerceAtMost(512f) && bitmap.width < px + 32)
+            }
             move(ghost, primary, R.string.button_to_move_app_to_primary_app_list)
+            val extra = if (PreferenceManager.getAppDrawerLayout(context) == "circular") 30 else 0
+            assertDisplaySize(model.uiState.value.primaryApps.first { it.packageName == child }, extra)
             move(primary, quick, R.string.button_to_move_app_to_quick_app_list)
             assertTrue(model.uiState.value.quickApps.any { it.packageName == child })
+            assertDisplaySize(model.uiState.value.quickApps.first { it.packageName == child }, 0)
             assertFalse(model.uiState.value.restApps.any { it.packageName == child })
         }
         manage { model ->

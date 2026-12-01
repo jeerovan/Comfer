@@ -179,6 +179,7 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
     private val settingsViewModel: SettingsViewModel by viewModels()
+    private val refreshInventory: AppInfoViewModel by viewModels()
     private val launchStartedAtMs = SystemClock.elapsedRealtime()
     private val launchTraceCookie = hashCode()
     private var firstLayoutReported = false
@@ -229,7 +230,10 @@ class SettingsActivity : AppCompatActivity() {
                         },
                     color = MaterialTheme.colorScheme.surface.copy(alpha = 0.8f)
                 ) {
-                    SettingsScreen(settingsViewModel)
+                    SettingsScreen(settingsViewModel) {
+                        if (!RenderedIconCache.hasInventoryObserver) refreshInventory.reloadList()
+                        settingsViewModel.refreshAppIcons()
+                    }
                 }
             }
         }
@@ -251,7 +255,8 @@ class SettingsActivity : AppCompatActivity() {
 }
 
 @Composable
-fun SettingsScreen(settingsViewModel: SettingsViewModel) {
+fun SettingsScreen(settingsViewModel: SettingsViewModel, onRefreshIcons: () -> Unit) {
+    val iconRefresh by RenderedIconCache.refreshStatus.collectAsState()
     val settingsState by settingsViewModel.uiState.collectAsState()
     val context = LocalContext.current
     val resources = LocalResources.current
@@ -559,6 +564,23 @@ fun SettingsScreen(settingsViewModel: SettingsViewModel) {
                 }
             }
             SettingsPage.ICONS -> {
+                item {
+                    val refreshing = iconRefresh == IconRefreshStatus.Refreshing
+                    ListItem(
+                        headlineContent = { Text(stringResource(R.string.refresh_app_icons)) },
+                        supportingContent = {
+                            when (iconRefresh) {
+                                IconRefreshStatus.Refreshing -> Text(stringResource(R.string.refreshing_app_icons))
+                                IconRefreshStatus.Complete -> Text(stringResource(R.string.app_icons_refreshed))
+                                IconRefreshStatus.Failed -> Text(stringResource(R.string.app_icons_refresh_failed))
+                                IconRefreshStatus.Idle -> Unit
+                            }
+                        },
+                        leadingContent = { Icon(Icons.Default.Refresh, contentDescription = null) },
+                        modifier = Modifier.clickable(enabled = !refreshing, onClick = onRefreshIcons),
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                    )
+                }
                 item {
                     ListItem(
                         headlineContent = { Text(stringResource(R.string.title_app_icon_size)) },

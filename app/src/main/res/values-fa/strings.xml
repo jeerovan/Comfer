@@ -321,4 +321,8 @@
     <string name="title_glass_effect">جلوه شیشه‌ای</string>
     <string name="widget_resize_height">تغییر ارتفاع %1$s</string>
     <string name="widget_reset_height">بازنشانی ارتفاع</string>
+    <string name="refresh_app_icons">تازه‌سازی نمادهای برنامه‌ها</string>
+    <string name="refreshing_app_icons">در حال تازه‌سازی نمادها…</string>
+    <string name="app_icons_refreshed">نمادها تازه‌سازی شدند</string>
+    <string name="app_icons_refresh_failed">تازه‌سازی نمادها ممکن نشد. برای تلاش دوباره ضربه بزنید.</string>
 </resources>

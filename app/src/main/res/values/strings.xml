@@ -364,4 +364,8 @@
     <string name="widget_reset_height">Reset height</string>
     <string name="weather_enable_location">Turn on location</string>
     <string name="weather_location_unavailable">Location unavailable</string>
+    <string name="refresh_app_icons">Refresh app icons</string>
+    <string name="refreshing_app_icons">Refreshing icons…</string>
+    <string name="app_icons_refreshed">Icons refreshed</string>
+    <string name="app_icons_refresh_failed">Couldn’t refresh icons. Tap to retry.</string>
 </resources>

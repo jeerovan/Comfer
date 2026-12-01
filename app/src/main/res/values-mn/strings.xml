@@ -321,4 +321,8 @@
     <string name="title_glass_effect">Шилэн эффект</string>
     <string name="widget_resize_height">%1$s-ийн өндрийг өөрчлөх</string>
     <string name="widget_reset_height">Өндрийг анхны байдалд оруулах</string>
+    <string name="refresh_app_icons">Аппын дүрсүүдийг шинэчлэх</string>
+    <string name="refreshing_app_icons">Дүрсүүдийг шинэчилж байна…</string>
+    <string name="app_icons_refreshed">Дүрсүүд шинэчлэгдлээ</string>
+    <string name="app_icons_refresh_failed">Дүрсүүдийг шинэчилж чадсангүй. Дахин оролдохын тулд товшино уу.</string>
 </resources>

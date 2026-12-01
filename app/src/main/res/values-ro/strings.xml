@@ -321,4 +321,8 @@
     <string name="title_glass_effect">Efect de sticlă</string>
     <string name="widget_resize_height">Modifică înălțimea pentru %1$s</string>
     <string name="widget_reset_height">Resetează înălțimea</string>
+    <string name="refresh_app_icons">Reîmprospătează pictogramele aplicațiilor</string>
+    <string name="refreshing_app_icons">Se reîmprospătează pictogramele…</string>
+    <string name="app_icons_refreshed">Pictograme reîmprospătate</string>
+    <string name="app_icons_refresh_failed">Pictogramele nu au putut fi reîmprospătate. Atinge pentru a reîncerca.</string>
 </resources>

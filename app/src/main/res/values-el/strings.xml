@@ -321,4 +321,8 @@
     <string name="title_glass_effect">Εφέ γυαλιού</string>
     <string name="widget_resize_height">Αλλαγή ύψους του %1$s</string>
     <string name="widget_reset_height">Επαναφορά ύψους</string>
+    <string name="refresh_app_icons">Ανανέωση εικονιδίων εφαρμογών</string>
+    <string name="refreshing_app_icons">Ανανέωση εικονιδίων…</string>
+    <string name="app_icons_refreshed">Τα εικονίδια ανανεώθηκαν</string>
+    <string name="app_icons_refresh_failed">Αδυναμία ανανέωσης εικονιδίων. Πατήστε για νέα προσπάθεια.</string>
 </resources>

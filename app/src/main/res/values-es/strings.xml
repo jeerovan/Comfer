@@ -321,4 +321,8 @@
     <string name="title_glass_effect">Efecto de cristal</string>
     <string name="widget_resize_height">Cambiar la altura de %1$s</string>
     <string name="widget_reset_height">Restablecer altura</string>
+    <string name="refresh_app_icons">Actualizar iconos de aplicaciones</string>
+    <string name="refreshing_app_icons">Actualizando iconos…</string>
+    <string name="app_icons_refreshed">Iconos actualizados</string>
+    <string name="app_icons_refresh_failed">No se pudieron actualizar los iconos. Toca para reintentar.</string>
 </resources>

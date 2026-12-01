@@ -323,4 +323,8 @@
     <string name="title_glass_effect">Efek kaca</string>
     <string name="widget_resize_height">Ubah tinggi %1$s</string>
     <string name="widget_reset_height">Atur ulang tinggi</string>
+    <string name="refresh_app_icons">Muat ulang ikon aplikasi</string>
+    <string name="refreshing_app_icons">Memuat ulang ikon…</string>
+    <string name="app_icons_refreshed">Ikon dimuat ulang</string>
+    <string name="app_icons_refresh_failed">Ikon gagal dimuat ulang. Ketuk untuk mencoba lagi.</string>
 </resources>

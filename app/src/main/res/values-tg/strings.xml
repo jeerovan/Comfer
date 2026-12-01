@@ -323,4 +323,8 @@
     <string name="title_glass_effect">Таъсири шишагӣ</string>
     <string name="widget_resize_height">Тағйир додани баландии %1$s</string>
     <string name="widget_reset_height">Барқарор кардани баландӣ</string>
+    <string name="refresh_app_icons">Нав кардани нишонаҳои барномаҳо</string>
+    <string name="refreshing_app_icons">Нишонаҳо нав мешаванд…</string>
+    <string name="app_icons_refreshed">Нишонаҳо нав шуданд</string>
+    <string name="app_icons_refresh_failed">Нишонаҳо нав нашуданд. Барои кӯшиши дубора ламс кунед.</string>
 </resources>

@@ -321,4 +321,8 @@
     <string name="title_glass_effect">เอฟเฟกต์กระจก</string>
     <string name="widget_resize_height">ปรับความสูงของ %1$s</string>
     <string name="widget_reset_height">รีเซ็ตความสูง</string>
+    <string name="refresh_app_icons">รีเฟรชไอคอนแอป</string>
+    <string name="refreshing_app_icons">กำลังรีเฟรชไอคอน…</string>
+    <string name="app_icons_refreshed">รีเฟรชไอคอนแล้ว</string>
+    <string name="app_icons_refresh_failed">รีเฟรชไอคอนไม่สำเร็จ แตะเพื่อลองอีกครั้ง</string>
 </resources>

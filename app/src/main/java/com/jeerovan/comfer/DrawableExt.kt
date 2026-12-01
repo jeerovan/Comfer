@@ -84,7 +84,8 @@ internal fun Drawable.drawOwnedBitmap(bitmap: Bitmap): Bitmap {
 @Composable
 fun rememberDrawableBitmapPainter(drawable: Drawable?): Painter {
     return remember(drawable) {
-        drawable?.toOwnedBitmap()?.asImageBitmap()?.let(::BitmapPainter)
+        val bitmap = if (drawable is LauncherIconBitmap) drawable.bitmap else drawable?.toOwnedBitmap()
+        bitmap?.asImageBitmap()?.let(::BitmapPainter)
             ?: ColorPainter(Color.Transparent)
     }
 }

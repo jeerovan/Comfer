@@ -321,4 +321,8 @@
     <string name="title_glass_effect">Glaseffekt</string>
     <string name="widget_resize_height">Höhe von %1$s ändern</string>
     <string name="widget_reset_height">Höhe zurücksetzen</string>
+    <string name="refresh_app_icons">App-Symbole aktualisieren</string>
+    <string name="refreshing_app_icons">Symbole werden aktualisiert…</string>
+    <string name="app_icons_refreshed">Symbole aktualisiert</string>
+    <string name="app_icons_refresh_failed">Symbole konnten nicht aktualisiert werden. Zum Wiederholen tippen.</string>
 </resources>

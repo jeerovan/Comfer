@@ -321,4 +321,8 @@
     <string name="title_glass_effect">បែបផែនកញ្ចក់</string>
     <string name="widget_resize_height">ប្តូរកម្ពស់ %1$s</string>
     <string name="widget_reset_height">កំណត់កម្ពស់ឡើងវិញ</string>
+    <string name="refresh_app_icons">ផ្ទុករូបតំណាងកម្មវិធីឡើងវិញ</string>
+    <string name="refreshing_app_icons">កំពុងផ្ទុករូបតំណាងឡើងវិញ…</string>
+    <string name="app_icons_refreshed">បានផ្ទុករូបតំណាងឡើងវិញ</string>
+    <string name="app_icons_refresh_failed">មិនអាចផ្ទុករូបតំណាងឡើងវិញបានទេ។ ចុចដើម្បីសាកល្បងម្តងទៀត។</string>
 </resources>

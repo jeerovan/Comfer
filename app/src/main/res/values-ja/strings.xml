@@ -321,4 +321,8 @@
     <string name="title_glass_effect">ガラス効果</string>
     <string name="widget_resize_height">%1$sの高さを変更</string>
     <string name="widget_reset_height">高さをリセット</string>
+    <string name="refresh_app_icons">アプリアイコンを更新</string>
+    <string name="refreshing_app_icons">アイコンを更新中…</string>
+    <string name="app_icons_refreshed">アイコンを更新しました</string>
+    <string name="app_icons_refresh_failed">アイコンを更新できませんでした。タップして再試行してください。</string>
 </resources>
