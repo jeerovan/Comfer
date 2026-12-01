@@ -1,63 +1,166 @@
 package com.jeerovan.comfer
 
+import android.content.pm.LauncherActivityInfo
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.content.res.Resources
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
+import android.os.Build
 import android.util.LruCache
+import androidx.annotation.RequiresApi
 
 object AppIconCache {
     private const val CACHE_SIZE_KIB = 8 * 1024
+    private const val QUICK_LIMIT_KIB = CACHE_SIZE_KIB / 2
 
     data class Key(
         val packageName: String,
         val componentName: String,
         val userHash: Int,
-    )
-
-    private data class Entry(
-        val constantState: Drawable.ConstantState,
-        val sizeKib: Int,
-    )
-
-    private val iconCache = object : LruCache<Key, Entry>(CACHE_SIZE_KIB) {
-        override fun sizeOf(key: Key, value: Entry): Int {
-            return value.sizeKib
+        val apkPath: String? = null,
+        val splitPaths: List<String> = emptyList(),
+    ) {
+        companion object {
+            fun from(info: LauncherActivityInfo): Key {
+                val component = info.componentName
+                val app = info.applicationInfo
+                return Key(component.packageName, component.flattenToString(), info.user.hashCode(),
+                    app.sourceDir, app.splitSourceDirs?.toList().orEmpty())
+            }
         }
     }
 
-    fun getIcon(key: Key, resources: Resources): Drawable? {
-        return iconCache.get(key)?.constantState?.newDrawable(resources)
+    private data class Entry(val state: Drawable.ConstantState, val sizeKib: Int)
+
+    private class IconLru(capacity: Int) : LruCache<Key, Entry>(capacity) {
+        override fun sizeOf(key: Key, value: Entry) = value.sizeKib
     }
 
-    fun cacheIcon(key: Key, icon: Drawable) {
-        val constantState = icon.constantState ?: return
-        iconCache.put(key, Entry(constantState, estimateSizeKib(icon)))
+    private val quick = IconLru(QUICK_LIMIT_KIB)
+    private val other = IconLru(CACHE_SIZE_KIB)
+    private var quickKeys: Set<Key> = emptySet()
+    private var configuration: Configuration? = null
+    private var revision = 0L
+    private var packageSequence = 0
+
+    @Synchronized
+    internal fun preferQuick(keys: List<Key>) {
+        val preferred = keys.take(MAX_QUICK_APPS).toSet()
+        if (preferred == quickKeys) return
+        quickKeys = preferred
+        quick.snapshot().keys.filter { it !in preferred }.forEach(quick::remove)
+        // Promote an already-cached drawer icon when the user moves it to Quick.
+        preferred.forEach { key ->
+            other.get(key)?.takeIf { it.sizeKib <= QUICK_LIMIT_KIB }?.let {
+                other.remove(key)
+                quick.put(key, it)
+            }
+        }
+        other.resize(CACHE_SIZE_KIB - quick.size())
     }
 
+    // A Home task can be destroyed while the process and cache survive. Reconcile
+    // changes missed between LauncherApps callbacks before reusing personal Quick icons.
+    // The caller serializes these checks on the package-manager dispatcher.
+    @RequiresApi(Build.VERSION_CODES.R)
+    internal fun reconcilePackages(manager: PackageManager, userHash: Int) {
+        val changes = try {
+            manager.getChangedPackages(packageSequence)
+        } catch (_: RuntimeException) {
+            clearCache()
+            packageSequence = 0
+            return
+        } ?: return
+        synchronized(this) {
+            removePackages(changes.packageNames.toSet(), userHash)
+            packageSequence = changes.sequenceNumber
+        }
+    }
+
+    private fun checkConfiguration(resources: Resources) {
+        if (configuration != resources.configuration) {
+            if (configuration != null) clearCache()
+            configuration = Configuration(resources.configuration)
+        }
+    }
+
+    private fun cachedEntry(key: Key, resources: Resources): Entry? {
+        checkConfiguration(resources)
+        return quick.get(key) ?: other.get(key)
+    }
+
+    internal fun getIcon(key: Key, resources: Resources): Drawable? {
+        val entry = synchronized(this) { cachedEntry(key, resources) }
+        return entry?.state?.newDrawable(resources)
+    }
+
+    internal fun getOrLoad(key: Key, resources: Resources, load: () -> Drawable): Drawable {
+        val observedRevision: Long
+        val entry = synchronized(this) {
+            val cached = cachedEntry(key, resources)
+            observedRevision = revision
+            cached
+        }
+        if (entry != null) return entry.state.newDrawable(resources)
+
+        // Framework loading can hold Android's ResourcesManager monitor for hundreds
+        // of milliseconds. Never hold our cache lock across this call.
+        val icon = load()
+        val state = icon.constantState ?: return icon
+        val loaded = Entry(state, estimateSizeKib(icon))
+        synchronized(this) {
+            if (revision == observedRevision) put(key, loaded)
+        }
+        return icon
+    }
+
+    private fun put(key: Key, entry: Entry) {
+        if (key in quickKeys && entry.sizeKib <= QUICK_LIMIT_KIB) {
+            other.remove(key)
+            quick.put(key, entry)
+            other.resize(CACHE_SIZE_KIB - quick.size())
+        } else if (entry.sizeKib <= other.maxSize()) {
+            other.put(key, entry)
+        }
+    }
+
+    @Synchronized
     fun clearCache() {
-        iconCache.evictAll()
+        revision++
+        quick.evictAll()
+        other.evictAll()
+        other.resize(CACHE_SIZE_KIB)
     }
 
+    @Synchronized
     fun removePackage(packageName: String, userHash: Int) {
-        iconCache.snapshot().keys
-            .filter { it.packageName == packageName && it.userHash == userHash }
-            .forEach(iconCache::remove)
+        removePackages(setOf(packageName), userHash)
     }
 
-    private fun estimateSizeKib(drawable: Drawable): Int {
-        val bytes = if (
-            android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
-            drawable is AdaptiveIconDrawable
-        ) {
-                estimateSizeKib(drawable.background) * 1024 +
-                    estimateSizeKib(drawable.foreground) * 1024
-        } else if (drawable is BitmapDrawable) {
-            drawable.bitmap.allocationByteCount
-        } else {
-            drawable.intrinsicWidth.coerceAtLeast(1) *
-                drawable.intrinsicHeight.coerceAtLeast(1) * 4
+    private fun removePackages(packages: Set<String>, userHash: Int) {
+        revision++
+        for (cache in listOf(quick, other)) {
+            cache.snapshot().keys.filter { it.userHash == userHash && it.packageName in packages }
+                .forEach(cache::remove)
         }
-        return ((bytes + 1023) / 1024).coerceAtLeast(1)
+        other.resize(CACHE_SIZE_KIB - quick.size())
+    }
+
+    private fun estimateSizeKib(drawable: Drawable?): Int {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && drawable is AdaptiveIconDrawable) {
+            return estimateSizeKib(drawable.background) + estimateSizeKib(drawable.foreground)
+        }
+        val bytes = when (drawable) {
+            null -> 0L
+            is BitmapDrawable -> drawable.bitmap.allocationByteCount.toLong()
+            else -> {
+                val pixels = drawable.intrinsicWidth.coerceAtLeast(1).toLong() *
+                    drawable.intrinsicHeight.coerceAtLeast(1)
+                pixels.coerceAtMost(CACHE_SIZE_KIB * 256L + 1) * 4
+            }
+        }
+        return ((bytes + 1023) / 1024).toInt().coerceAtLeast(1)
     }
 }

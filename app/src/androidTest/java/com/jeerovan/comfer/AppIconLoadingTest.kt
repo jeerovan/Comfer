@@ -7,9 +7,44 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 class AppIconLoadingTest {
+    @Test fun savedGesturePackageResolvesTheSameLauncherActivity() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val user = Process.myUserHandle()
+        val target = "com.android.settings"
+        val inventory = context.getSystemService(LauncherApps::class.java).getActivityList(null, user)
+        val expected = inventory.first { it.componentName.packageName == target }
+
+        val app = requireNotNull(mapPackageNameToAppInfo(context, target))
+        assertEquals(expected.componentName, app.componentName)
+        assertEquals(user, app.user)
+        assertEquals(expected.label.toString().trim(), app.label)
+        assertNotNull(app.icon)
+        assertNull(mapPackageNameToAppInfo(context, "com.jeerovan.comfer.missing.gesture.target"))
+        val runnerPackage = InstrumentationRegistry.getInstrumentation().context.packageName
+        val runnerEntry = inventory.firstOrNull { it.componentName.packageName == runnerPackage }
+        assertEquals(runnerEntry?.componentName, mapPackageNameToAppInfo(context, runnerPackage)?.componentName)
+        assertNull(mapPackageNameToAppInfo(context, ""))
+        assertNull(mapPackageNameToAppInfo(context, null))
+    }
+
+    @Test fun savedGestureKeepsFirstActivityOfAMultiActivityPackage() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val user = Process.myUserHandle()
+        val inventory = context.getSystemService(LauncherApps::class.java).getActivityList(null, user)
+        val multiActivityPackages = inventory.groupBy { it.componentName.packageName }
+            .filterValues { it.size > 1 }
+        assumeTrue("Requires a package with multiple launcher activities", multiActivityPackages.isNotEmpty())
+        for ((packageName, activities) in multiActivityPackages) {
+            val app = requireNotNull(mapPackageNameToAppInfo(context, packageName))
+            assertEquals(activities.first().componentName, app.componentName)
+            assertEquals(user, app.user)
+        }
+    }
+
     @Test fun repeatedColdLoadsOfInstalledAppIconsRetainLabelsAndDrawables() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val launcherApps = context.getSystemService(LauncherApps::class.java)

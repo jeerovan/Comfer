@@ -8,6 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 import org.xmlpull.v1.XmlPullParser
+import java.util.concurrent.atomic.AtomicReference
 
 object IconPackManager {
 
@@ -18,12 +19,11 @@ object IconPackManager {
         val appFilterMap: Map<String, String>
     )
 
-    @Volatile
-    private var currentState: IconPackState? = null
+    private val currentState = AtomicReference<IconPackState?>(null)
 
     // Now a suspend function enforcing Dispatchers.IO
     suspend fun loadIconPack(context: Context, packageName: String) = withContext(Dispatchers.IO) {
-        val current = currentState
+        val current = currentState.get()
         if (current != null && current.packageName == packageName) {
             return@withContext
         }
@@ -53,7 +53,7 @@ object IconPackManager {
             }
 
             // Atomically swap the state. Background threads reading icons instantly see the new map.
-            currentState = IconPackState(packageName, res, newMap)
+            currentState.set(IconPackState(packageName, res, newMap))
 
             withContext(Dispatchers.Main) {
                 PreferenceManager.increaseAppListVersion(context)
@@ -66,12 +66,12 @@ object IconPackManager {
     }
 
     fun unloadIconPack(context: Context) {
-        currentState = null
+        if (currentState.getAndSet(null) == null) return
         PreferenceManager.increaseAppListVersion(context)
     }
 
     suspend fun getCustomIcon(context: Context, componentName: ComponentName): Drawable? = withContext(Dispatchers.IO) {
-        val state = currentState ?: return@withContext null
+        val state = currentState.get() ?: return@withContext null
 
         val componentKey = "ComponentInfo{${componentName.packageName}/${componentName.className}}"
         val drawableName = state.appFilterMap[componentKey] ?: return@withContext null

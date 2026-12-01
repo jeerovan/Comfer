@@ -612,7 +612,7 @@ fun WidgetHostScreen(
     onSwipeLeft: () -> Unit,
     onSwipeRight: () -> Unit,
     onLongPressGuideCompleted: () -> Unit = {},
-    providerInventoryLoader: suspend (Context) -> WidgetProviderInventory? = ::getGroupedWidgetProviders,
+    providerInventoryLoader: suspend (Context) -> WidgetProviderInventory? = ::getWidgetProviderInventory,
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -622,35 +622,11 @@ fun WidgetHostScreen(
     var editMode by remember { mutableStateOf(false) }
     var showPicker by remember { mutableStateOf(false) }
     val boundWidgets = remember { mutableStateListOf<BoundWidget>() }
-    val allWidgetProviderGroups = remember { mutableStateListOf<WidgetProviderGroup>() }
-    val widgetProviderGroups = remember { mutableStateListOf<WidgetProviderGroup>() }
+    var inventory by remember { mutableStateOf<WidgetProviderInventory?>(null) }
+    var pickerGroups by remember(inventory) { mutableStateOf<List<WidgetProviderGroup>?>(null) }
     val isDarkTheme = isSystemInDarkTheme()
     val isFirstOnResume = remember { mutableStateOf(true) }
 
-    fun updateWidgetGroups (){
-        // Create a set of provider ComponentNames that are already bound for efficient lookup.
-        val boundProviderNames = boundWidgets.map { it.providerInfo.provider }.toSet()
-
-        // Map over the original list of all providers to create a new filtered list.
-        val filteredGroups = allWidgetProviderGroups.mapNotNull { group ->
-            // For each group, filter its list of providers to exclude the ones already bound.
-            val availableProviders = group.providers.filter { providerInfo ->
-                providerInfo.provider !in boundProviderNames
-            }
-
-            // If the group still has available providers after filtering, create a new
-            // group object with the filtered list. Otherwise (if the group is now empty),
-            // return null to have it removed from the final list by mapNotNull.
-            if (availableProviders.isNotEmpty()) {
-                group.copy(providers = availableProviders) // Assumes WidgetProviderGroup is a data class
-            } else {
-                null
-            }
-        }
-        // Atomically update the state list that is passed to the picker.
-        widgetProviderGroups.clear()
-        widgetProviderGroups.addAll(filteredGroups)
-    }
     /**
      * Fetches the latest widget providers and syncs the app's state. It cleans up
      * any bound widgets whose provider is no longer available (e.g., app uninstalled).
@@ -658,18 +634,17 @@ fun WidgetHostScreen(
     fun syncAndRefreshProviders(): Job = coroutineScope.launch {
         // A failed query is not an uninstall. Keep both saved and visible widgets,
         // and let the next normal resume retry (including a failed cold start).
-        val inventory = providerInventoryLoader(context) ?: return@launch
-        val newProviderGroups = inventory.groups
+        val snapshot = providerInventoryLoader(context) ?: return@launch
 
         if (isFirstOnResume.value) {
             val loadedWidgets = withContext(Dispatchers.IO) {
-                loadWidgets(context, widgetPrefsTitle, inventory.providers)
+                loadWidgets(context, widgetPrefsTitle, snapshot.providers)
             }
             boundWidgets.clear()
             boundWidgets.addAll(loadedWidgets)
         } else {
             // Create a set of all currently available provider ComponentNames for fast lookups.
-            val availableProviderNames = inventory.providers.map { it.provider }.toSet()
+            val availableProviderNames = snapshot.providers.map { it.provider }.toSet()
 
             // Identify bound widgets whose providers are no longer in the available list.
             val widgetsToRemove = boundWidgets.filter { widget ->
@@ -689,17 +664,8 @@ fun WidgetHostScreen(
             }
         }
 
-        // Update the master list of all providers with the newly fetched data.
-        allWidgetProviderGroups.clear()
-        allWidgetProviderGroups.addAll(newProviderGroups)
-
-        // If this was the first onResume, flip the flag.
-        if (isFirstOnResume.value) {
-            isFirstOnResume.value = false
-        }
-
-        // Finally, refresh the UI-facing list.
-        updateWidgetGroups()
+        inventory = snapshot
+        isFirstOnResume.value = false
     }
     // Hook into the onResume lifecycle event.
     DisposableEffect(lifecycleOwner) {
@@ -808,7 +774,6 @@ fun WidgetHostScreen(
                 boundWidgets.add(newWidget)
                 coroutineScope.launch {
                     saveWidgets(context, widgetPrefsTitle, boundWidgets)
-                    updateWidgetGroups()
                 }
         } else {
             coroutineScope.launch(Dispatchers.IO) {
@@ -938,7 +903,6 @@ fun WidgetHostScreen(
                     boundWidgets.remove(widgetToRemove)
                     coroutineScope.launch {
                         saveWidgets(context, widgetPrefsTitle, boundWidgets)
-                        updateWidgetGroups()
                     }
                 },
                 onAddClick = { showPicker = true }
@@ -946,6 +910,16 @@ fun WidgetHostScreen(
         }
 
         if (showPicker) {
+            LaunchedEffect(inventory) {
+                if (pickerGroups == null) pickerGroups = inventory?.loadPickerGroups()
+            }
+            val boundProviders = boundWidgets.map { it.providerInfo.provider }.toSet()
+            val availableGroups = remember(pickerGroups, boundProviders) {
+                pickerGroups.orEmpty().mapNotNull { group ->
+                    val available = group.providers.filterNot { it.provider in boundProviders }
+                    if (available.isEmpty()) null else group.copy(providers = available)
+                }
+            }
             WidgetPickerFullScreen(
                 onDismiss = { showPicker = false },
                 onWidgetSelected = { provider ->
@@ -979,7 +953,7 @@ fun WidgetHostScreen(
                         }
                     }
                 },
-                widgetProviderGroups = widgetProviderGroups
+                widgetProviderGroups = availableGroups
             )
         }
     }
@@ -1781,7 +1755,7 @@ private fun WidgetPreviewItem(
 }
 
 // --- Utility & Persistence Functions ---
-private suspend fun getGroupedWidgetProviders(context: Context): WidgetProviderInventory? = withContext(Dispatchers.IO) {
+internal suspend fun getWidgetProviderInventory(context: Context): WidgetProviderInventory? = withContext(Dispatchers.IO) {
     readWidgetProviderInventory(
         queryProviders = { AppWidgetManager.getInstance(context).installedProviders },
         loadLabel = { packageName ->

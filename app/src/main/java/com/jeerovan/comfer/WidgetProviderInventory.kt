@@ -2,38 +2,49 @@ package com.jeerovan.comfer
 
 import android.appwidget.AppWidgetProviderInfo
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 
-/** A successful service inventory, including providers omitted from the picker by policy. */
-data class WidgetProviderInventory(
+/** The full service snapshot is used to restore and reconcile bound widgets on resume. */
+class WidgetProviderInventory(
     val providers: List<AppWidgetProviderInfo>,
-    val groups: List<WidgetProviderGroup>,
-)
+    private val loadLabel: (String) -> String,
+) {
+    /** Only the picker needs other packages' label resources. */
+    internal suspend fun loadPickerGroups(): List<WidgetProviderGroup>? = withContext(Dispatchers.IO) {
+        try {
+            var labelsOutOfMemory = false
+            providers.filterNot {
+                WidgetInflationGuard.isKnownUnsafe(it.provider.flattenToShortString())
+            }.groupBy { it.provider.packageName }.map { (packageName, entries) ->
+                currentCoroutineContext().ensureActive()
+                val label = if (labelsOutOfMemory) packageName else try {
+                    loadLabel(packageName)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: OutOfMemoryError) {
+                    labelsOutOfMemory = true
+                    packageName
+                } catch (_: Exception) {
+                    packageName
+                }
+                WidgetProviderGroup(label, packageName, entries)
+            }
+        } catch (_: OutOfMemoryError) {
+            null
+        }
+    }
+}
 
-/** null means unavailable, never evidence that an installed/saved widget was removed. */
+/** A failed query must never look like confirmation that a bound widget was removed. */
 internal fun readWidgetProviderInventory(
     queryProviders: () -> List<AppWidgetProviderInfo>,
     loadLabel: (String) -> String,
 ): WidgetProviderInventory? = try {
     val providers = queryProviders()
-    var labelsOutOfMemory = false
-    val groups = providers.filterNot {
-        WidgetInflationGuard.isKnownUnsafe(it.provider.flattenToShortString())
-    }.groupBy { it.provider.packageName }.map { (packageName, entries) ->
-        val label = if (labelsOutOfMemory) packageName else try {
-            loadLabel(packageName)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: OutOfMemoryError) {
-            // Do not keep opening package resources during this low-memory refresh.
-            labelsOutOfMemory = true
-            packageName
-        } catch (_: Exception) {
-            // Metadata may be temporarily inaccessible; the service still lists the provider.
-            packageName
-        }
-        WidgetProviderGroup(label, packageName, entries)
-    }
-    WidgetProviderInventory(providers, groups)
+    if (providers.any { it.provider == null }) null else WidgetProviderInventory(providers, loadLabel)
 } catch (cancelled: CancellationException) {
     throw cancelled
 } catch (_: OutOfMemoryError) {

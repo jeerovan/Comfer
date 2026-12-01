@@ -50,6 +50,61 @@ class WidgetProviderRecoveryTest {
         ).use { it.readBytes() }
     }
 
+    @Test fun visiblePickerUsesLatestResumeAndReopensWithoutReloadingLabels() {
+        val manager = AppWidgetManager.getInstance(context)
+        val provider = manager.installedProviders.first {
+            !WidgetInflationGuard.isKnownUnsafe(it.provider.flattenToShortString())
+        }
+        val firstRead = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val reads = AtomicInteger()
+        val refreshed = AtomicInteger()
+        val host = AppWidgetHost(context, 22059)
+        val add = context.getString(R.string.add_widget)
+        try {
+            ActivityScenario.launch(GuideActivity::class.java).use { scenario ->
+                scenario.onActivity { activity ->
+                    activity.setContent {
+                        ComferTheme {
+                            WidgetHostScreen(Modifier.fillMaxSize(), manager, host, "picker-label-test", 4, {}, {},
+                                providerInventoryLoader = {
+                                    val generation = refreshed.incrementAndGet()
+                                    WidgetProviderInventory(listOf(provider)) {
+                                        reads.incrementAndGet()
+                                        if (generation == 1) {
+                                            firstRead.countDown()
+                                            check(release.await(30, TimeUnit.SECONDS))
+                                            "Old provider label"
+                                        } else "Updated provider label"
+                                    }
+                                })
+                        }
+                    }
+                }
+                val hint = context.getString(R.string.long_press_to_add_edit_widgets)
+                compose.onNodeWithText(hint).performTouchInput { longClick() }
+                assertEquals(0, reads.get())
+                compose.onNodeWithContentDescription(add).performTouchInput { click() }
+                compose.onNodeWithContentDescription(context.getString(R.string.close)).assertIsDisplayed()
+                compose.waitUntil(10_000) { firstRead.count == 0L }
+                scenario.moveToState(Lifecycle.State.CREATED)
+                scenario.moveToState(Lifecycle.State.RESUMED)
+                compose.waitUntil(15_000) {
+                    compose.onAllNodesWithText("Updated provider label").fetchSemanticsNodes().isNotEmpty()
+                }
+                release.countDown()
+                compose.onNodeWithContentDescription(context.getString(R.string.close)).performClick()
+                compose.onNodeWithContentDescription(add).performTouchInput { click() }
+                compose.onNodeWithText("Updated provider label").assertIsDisplayed()
+                compose.onNodeWithText("Old provider label").assertDoesNotExist()
+                assertEquals(2, reads.get())
+            }
+        } finally {
+            release.countDown()
+            host.deleteHost()
+        }
+    }
+
     @Test fun defaultHomeLoadsRealWidgetPickerAfterLaunchAndRecreation() {
         check(context.packageName.endsWith(".notificationtest"))
         val keys = HomeGuideStep.entries.map { it.preferenceKey } +
@@ -112,8 +167,7 @@ class WidgetProviderRecoveryTest {
         val blocked = CountDownLatch(1)
         val release = CountDownLatch(1)
         val returned = CountDownLatch(1)
-        val inventory = WidgetProviderInventory(listOf(provider), listOf(
-            WidgetProviderGroup("Fixture", component.packageName, listOf(provider))))
+        val inventory = WidgetProviderInventory(listOf(provider)) { "Fixture" }
         shell("appwidget grantbind --package ${context.packageName} --user ${android.os.Process.myUserHandle().hashCode()}")
         val id = host.allocateAppWidgetId()
         try {
@@ -131,12 +185,12 @@ class WidgetProviderRecoveryTest {
                                     when (mode.get()) {
                                         0 -> null
                                         1 -> inventory
-                                        2 -> WidgetProviderInventory(emptyList(), emptyList())
+                                        2 -> WidgetProviderInventory(emptyList()) { it }
                                         else -> withContext(Dispatchers.IO) {
                                             blocked.countDown()
                                             check(release.await(15, TimeUnit.SECONDS))
                                             returned.countDown()
-                                            WidgetProviderInventory(emptyList(), emptyList())
+                                            WidgetProviderInventory(emptyList()) { it }
                                         }
                                     }
                                 })

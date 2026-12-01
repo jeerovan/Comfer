@@ -37,6 +37,12 @@ Version 62 reached production. Investigate recurring ANRs using retained main-th
 
 - **62-R23.** Starting Home or receiving a package change must preserve the order and stored rows of unchanged app lists. A membership change must update the affected placement and All Apps together. Reopening Home must repair missing placement and recover from an interrupted write.
 
+- **62-R24.** Restoring a saved swipe or pattern gesture should query only its assigned package in the current profile. Keep the same launcher activity, label and icon, including the first activity of a package with multiple launcher entries. Missing or unassigned targets must remain unavailable.
+
+- **62-R25.** Opening or resuming a widget panel must restore saved widgets and detect removed providers without opening other apps’ label resources. Opening the widget picker must show the current, localized provider groups, preserve label fallbacks and exclude already bound and unsafe providers.
+
+- **62-R26.** On Android 11, recreating Home in the same process should reuse unchanged personal Quick icons within the existing 8 MiB icon cache. Keep current labels, profile badges, configuration changes, package replacements and icon-pack choices visible. Opening Home with default icons must preserve the app-list version when the icon pack and placement are unchanged.
+
 - **R62-FOLDER-PLACEMENT.** Quick places apps on Home, Primary places them in the drawer, and Ghost keeps them available in search without a standalone Home or drawer icon. A folder’s preview and open view must show the same available shortcuts in saved order, including when a member moves from Ghost to Primary to Quick. Each placement list retains its own manual order across restart. Alphabetical mode sorts all three and disables dragging in those lists while preserving the saved manual order.
 
 - **R62-WEATHER-LOCATION.** Enabling Weather must request approximate access and guide the user to turn on device Location or resolve missing provider settings when needed. An enabled Home widget without a reading shows progress while acquiring a position and fetching a forecast. It must recover on return from settings, offer a retry when a position or forecast is unavailable, and preserve the last successful reading across restart. Retain the off-main forecast and cancellation behavior of 62-R10.

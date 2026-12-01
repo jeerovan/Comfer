@@ -146,13 +146,7 @@ suspend fun getAppInfo(
         PerformanceTrace.iconLoaded()
         val packageName = info.componentName.packageName
         val user = info.user
-        val cacheKey = AppIconCache.Key(
-            packageName = packageName,
-            componentName = info.componentName.flattenToString(),
-            userHash = user.hashCode(),
-        )
-
-        val cachedIcon = AppIconCache.getIcon(cacheKey, context.resources)
+        val cacheKey = AppIconCache.Key.from(info)
 
         val (loadedDrawable, appLabel) = withContext(packageManagerDispatcher) {
             val customIcon = if (iconPackPackage != null) {
@@ -166,8 +160,8 @@ suspend fun getAppInfo(
             val densityDpi = requestedLauncherIconDensity(
                 context.resources.displayMetrics.densityDpi
             )
-            val drawable = customIcon ?: cachedIcon ?: info.getBadgedIcon(densityDpi).also {
-                AppIconCache.cacheIcon(cacheKey, it)
+            val drawable = customIcon ?: AppIconCache.getOrLoad(cacheKey, context.resources) {
+                info.getBadgedIcon(densityDpi)
             }
             drawable to info.label.toString().trim()
         }
@@ -401,7 +395,7 @@ suspend fun mapPackageNameToAppInfo(
     context: Context,
     packageName: String?
 ): AppInfo? {
-    if (packageName == null) return null
+    if (packageName.isNullOrEmpty()) return null
 
     val autoWallpapers = PreferenceManager.getAutoWallpapers(context)
     val monochrome = PreferenceManager.getMonochrome(context)
@@ -412,12 +406,8 @@ suspend fun mapPackageNameToAppInfo(
 
     return try {
         val launcherApps = context.getSystemService(Context.LAUNCHER_APPS_SERVICE) as LauncherApps
-        // process.myUserHandle() ensures we look for the app in the current profile
-        // Note: This won't find the app if it ONLY exists in the Work Profile.
-        // To find Work Profile apps, you must iterate userManager.userProfiles as done in the ViewModel.
-        val activityList = launcherApps.getActivityList(null, android.os.Process.myUserHandle())
-
-        val activityInfo = activityList.find { it.componentName.packageName == packageName }
+        val activityInfo = launcherApps.getActivityList(packageName, android.os.Process.myUserHandle())
+            .firstOrNull { it.componentName.packageName == packageName }
 
         if (activityInfo != null) {
             getAppInfo(
@@ -766,6 +756,17 @@ class AppInfoViewModel(application: Application) : AndroidViewModel(application)
                         }
                     }
                 }.awaitAll().filterNotNull()
+            }
+
+            if (Build.VERSION.SDK_INT == Build.VERSION_CODES.R) {
+                val user = android.os.Process.myUserHandle()
+                withContext(packageManagerDispatcher) {
+                    if (reloadInventory) AppIconCache.reconcilePackages(context.packageManager, user.hashCode())
+                    val quickKeys = finalQuickPackageNames.take(MAX_QUICK_APPS).mapNotNull { name ->
+                        allActivitiesMap[name]?.takeIf { it.user == user }?.let(AppIconCache.Key::from)
+                    }
+                    AppIconCache.preferQuick(quickKeys)
+                }
             }
 
             // 1. Quick Apps - Update Immediately

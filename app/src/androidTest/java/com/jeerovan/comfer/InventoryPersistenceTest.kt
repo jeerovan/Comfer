@@ -64,6 +64,20 @@ class InventoryPersistenceTest {
         openHome { assertUnchanged(original) }
     }
 
+    @Test fun reopeningHomeWithDefaultIconsKeepsTheAppListVersion() {
+        val originalPack = PreferenceManager.getIconPack(context)
+        try {
+            PreferenceManager.setIconPack(context, null)
+            openHome { }
+            val version = PreferenceManager.getAppListVersion(context)
+            openHome {
+                assertEquals("No icon pack or placement changed", version, PreferenceManager.getAppListVersion(context))
+            }
+        } finally {
+            PreferenceManager.setIconPack(context, originalPack)
+        }
+    }
+
     @Test fun packageChangeStillInvalidatesIconsWithoutRewritingPlacement() {
         val manager = context.packageManager
         val component = ComponentName(context, LanguageUpdateActivity::class.java)
@@ -74,7 +88,7 @@ class InventoryPersistenceTest {
         openHome {
             val original = rows()
             val initial = PerformanceTrace.appRefreshStats().total
-            AppIconCache.cacheIcon(key, ColorDrawable(Color.BLUE))
+            AppIconCache.getOrLoad(key, context.resources) { ColorDrawable(Color.BLUE) }
             try {
                 assertNotNull(AppIconCache.getIcon(key, context.resources))
                 manager.setComponentEnabledSetting(component, changed, PackageManager.DONT_KILL_APP)
