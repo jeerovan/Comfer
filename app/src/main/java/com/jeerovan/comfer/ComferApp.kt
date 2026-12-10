@@ -50,8 +50,21 @@ class ComferApp : Application(), ImageLoaderFactory, Configuration.Provider {
     private var initializationJob: Job? = null
     private val wallpaperScheduleMutex = Mutex()
 
+    override fun attachBaseContext(base: android.content.Context) {
+        super.attachBaseContext(base)
+        UnassignedLoss.detachPending(this)
+    }
+
     override fun onCreate() {
         super.onCreate()
+        appScope.launch {
+            try {
+                UnassignedLoss.purgeDetached(this@ComferApp)
+            } catch (error: Exception) {
+                Log.e("ComferApp", "Reported installation cleanup requires retry", error)
+            }
+        }
+        InstallationLossWatch.start(this, appScope)
         ProtectionSession.initialize(this)
         enableStrictMode()
         // One-time import of legacy SharedPreferences into Room + DataStore, then

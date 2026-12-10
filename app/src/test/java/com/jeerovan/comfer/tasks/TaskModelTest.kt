@@ -7,6 +7,47 @@ import org.junit.Test
 
 class TaskModelTest {
     private fun task(id: String = "one") = TaskItem(id = id, listId = "tasks", title = "Example")
+    @Test fun stopFromCompletedOccurrenceKeepsHistoryAndEarlierOpenWork() {
+        val start=LocalDate.of(2026,3,21).toEpochDay()
+        val template=task().copy(day=start)
+        val series=TaskSeries("daily",taskJson.encodeToString(template),taskJson.encodeToString(TaskRepeat(count=6)))
+        val before=TaskSnapshot(series=listOf(series)).materialize(LocalDate.ofEpochDay(start+8))
+        val history=before.tasks.map { if(it.occurrence in 2..3) it.copy(completedAt=123L) else it }
+        val stopped=before.copy(tasks=history).deleteTask("daily:2",future=true)
+        assertEquals(history.take(4),stopped.tasks)
+        assertEquals(stopped,stopped.materialize(LocalDate.ofEpochDay(start+10)))
+        val moved=history.map { if(it.occurrence==2) it.copy(day=start+5) else it }
+        val laterBoundary=before.copy(tasks=moved).deleteTask("daily:2",future=true)
+        assertEquals(moved.take(5),laterBoundary.tasks)
+        val unrelated = series.copy(id = "other")
+        val withOther = before.copy(tasks = history, series = listOf(series, unrelated))
+            .materialize(LocalDate.ofEpochDay(start + 8))
+        val otherRows = withOther.tasks.filter { it.seriesId == unrelated.id }
+        assertEquals(6, otherRows.size)
+        assertEquals(otherRows, withOther.deleteTask("daily:2", future = true).tasks.filter { it.seriesId == unrelated.id })
+
+    }
+
+    @Test fun removingRepeatOnAnAlreadyCompletedDayDoesNotCreateAnOpenCopy() {
+        val start = LocalDate.of(2026, 4, 1)
+        val template = task().copy(day = start.toEpochDay())
+        val series = TaskSeries("daily", taskJson.encodeToString(template), taskJson.encodeToString(TaskRepeat(count = 5)))
+        val before = TaskSnapshot(series = listOf(series)).materialize(start.plusDays(5))
+            .completeTask("daily:1", true).completeTask("daily:4", true)
+        val selected = before.tasks.single { it.id == "daily:1" }
+        val converted = before.saveTask(selected, repeat = null, future = true)
+        assertEquals(before.tasks.filter { it.occurrence in listOf(0, 1, 4) }, converted.tasks)
+        assertEquals(converted, converted.materialize(start.plusDays(15)))
+    }
+
+    @Test fun deletingOneTaskRemovesOnlyThatTaskAndItsChildren() {
+        val selected = task("selected").copy(completedAt = 123L)
+        val child = task("child").copy(parentId = selected.id)
+        val sibling = task("sibling")
+        val before = TaskSnapshot(tasks = listOf(selected, child, sibling))
+        assertEquals(listOf(sibling), before.deleteTask(selected.id).tasks)
+    }
+
     @Test fun validatesReferencesAndRequiredContent() {
         TaskSnapshot().validate()
         listOf(task().copy(title = " "), task().copy(listId = "missing"), task().copy(parentId = "one"),
@@ -16,6 +57,24 @@ class TaskModelTest {
         assertThrows(IllegalArgumentException::class.java) { TaskSnapshot(lists = emptyList()).validate() }
         assertThrows(IllegalArgumentException::class.java) { TaskSnapshot(lists = listOf(TaskList("tasks", "Tasks"), TaskList("two", " TASKS "))).validate() }
     }
+    @Test fun generatingTheNextOccurrenceSkipsItsCompletedDayOnlyWithinTheSameFamily() {
+        val march24 = LocalDate.of(2027,3,24)
+        val day = march24.toEpochDay()
+        val nine = TaskItem(id="old:0", seriesId="old", listId="tasks", title="Daily task",
+            day=day, minute=540, completedAt=1)
+        val five = nine.copy(id="template", seriesId=null, minute=1020, completedAt=null)
+        val rule = taskJson.encodeToString(TaskRepeat())
+        val next = TaskSeries("new",taskJson.encodeToString(five),rule)
+        val separate = next.copy(id="unrelated")
+        val before = TaskSnapshot(tasks=listOf(nine), series=listOf(next,separate),
+            seriesRoots=mapOf("old" to "root", "new" to "root"))
+        val after = before.materialize(march24.minusDays(1))
+        assertEquals(nine,after.tasks.single { it.seriesId=="old" })
+        assertEquals(day+1,after.tasks.single { it.seriesId=="new" }.day)
+        assertEquals(day,after.tasks.single { it.seriesId=="unrelated" }.day)
+        assertEquals(after,after.materialize(march24.minusDays(1)))
+    }
+
     @Test fun monthsAndLeapYearsStayAnchored() {
         val monthly = TaskRepeat(RepeatUnit.MONTHLY)
         val anchor = LocalDate.of(2024, 1, 31)

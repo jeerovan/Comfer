@@ -126,6 +126,7 @@
     <string name="tasks_done">Done</string>
     <string name="tasks_no_end">No end date</string>
     <string name="tasks_open_task">Open task</string>
+    <string name="tasks_stopped_repeating">Stopped repeating</string>
     <string name="tasks_deleted">Deleted</string>
     <string name="tasks_add_list">Add list</string>
     <string name="tasks_every_days">Every %1$d days</string>

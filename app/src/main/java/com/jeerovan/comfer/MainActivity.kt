@@ -589,6 +589,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        InstallationLossWatch.wake()
         settingsViewModel.loadSettings()
         mainViewModel.reloadImagePath()
         // Preserve lifecycle order; the manager applies pending RemoteViews on Main.
@@ -5809,7 +5810,6 @@ class WidgetHostManager(private val context: Context) {
     )
     private val startedHosts = mutableSetOf<AppWidgetHost>()
     private val hostsNeedingStop = mutableSetOf<AppWidgetHost>()
-    private val hostsAwaitingFirstView = mutableSetOf<AppWidgetHost>()
     private var listeningRequested = false
 
     init {
@@ -5817,7 +5817,7 @@ class WidgetHostManager(private val context: Context) {
             for (listening in listeningRequests) {
                 if (listening) {
                     for (host in listOf(mainHost, leftHost, rightHost)) {
-                        if (host in hostsAwaitingFirstView || host in startedHosts) continue
+                        if (host in startedHosts || !hasWidgetViews(host)) continue
                         // A start can register remotely before throwing while
                         // applying pending views. It still needs a matching stop.
                         hostsNeedingStop.add(host)
@@ -5830,19 +5830,19 @@ class WidgetHostManager(private val context: Context) {
                             Log.e("WidgetHostManager", "Error starting widget host", error)
                         }
                     }
-                } else {
-                    for (host in hostsNeedingStop.toList()) {
-                        try {
-                            withContext(Dispatchers.IO) { host.stopListening() }
-                            hostsNeedingStop.remove(host)
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (error: Exception) {
-                            // Retain the stop obligation for the next stop request.
-                            Log.e("WidgetHostManager", "Error stopping widget host", error)
-                        } finally {
-                            startedHosts.remove(host)
-                        }
+                }
+                for (host in hostsNeedingStop.toList()) {
+                    if (listening && hasWidgetViews(host)) continue
+                    try {
+                        withContext(Dispatchers.IO) { host.stopListening() }
+                        hostsNeedingStop.remove(host)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        // Retain the stop obligation for the next stop request.
+                        Log.e("WidgetHostManager", "Error stopping widget host", error)
+                    } finally {
+                        startedHosts.remove(host)
                     }
                 }
             }
@@ -5859,18 +5859,14 @@ class WidgetHostManager(private val context: Context) {
         rightHost = createHost(rightId)
     }
 
-    private fun createHost(hostId: Int): AppWidgetHost {
-        val host = RecoverableWidgetHost(context, hostId) { requestedHost ->
-            if (hostsAwaitingFirstView.remove(requestedHost)) {
-                // Android installs the view's listener after onCreateView returns.
-                // Dispatch once it can receive pending updates, even on an already-visible Home.
-                scope.launch(Dispatchers.Main) {
-                    if (listeningRequested) listeningRequests.trySend(true)
-                }
-            }
+    private fun hasWidgetViews(host: AppWidgetHost) = host !is RecoverableWidgetHost || host.hasWidgetViews
+
+    private fun createHost(hostId: Int): AppWidgetHost = RecoverableWidgetHost(context, hostId) {
+        // Android installs the view listener after onCreateView returns. Reconcile
+        // first-view and last-ID changes in the same queue as lifecycle requests.
+        scope.launch(Dispatchers.Main) {
+            if (listeningRequested) listeningRequests.trySend(true)
         }
-        hostsAwaitingFirstView.add(host)
-        return host
     }
 
     fun startListening() {

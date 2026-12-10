@@ -119,8 +119,12 @@ android {
         applicationId = "com.jeerovan.comfer"
         minSdk = 24
         targetSdk = 37
-        versionCode = 62
-        versionName = "62.0"
+        buildConfigField("boolean", "COMFER_JOURNAL_SYNC", providers.gradleProperty("comferJournalSync").orElse("false").get().toBooleanStrict().toString())
+        buildConfigField("boolean", "COMFER_JOURNAL_READER", providers.gradleProperty("comferJournalReader").orElse("false").get().toBooleanStrict().toString())
+        buildConfigField("boolean", "COMFER_TASK_SYNC", providers.gradleProperty("comferTaskSync").orElse("false").get().toBooleanStrict().toString())
+        buildConfigField("boolean", "COMFER_BETA_BILLING", providers.gradleProperty("comferBetaBilling").orElse("false").get().toBooleanStrict().toString())
+        versionCode = 65
+        versionName = "65.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -205,9 +209,11 @@ dependencies {
     implementation("com.google.android.gms:play-services-mlkit-subject-segmentation:16.0.0-beta1")
     implementation("com.google.android.gms:play-services-location:19.0.0")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
+    implementation(libs.purchases)
     implementation(libs.app.update)
     implementation(libs.app.update.ktx)
     implementation(libs.androidx.ui.text.google.fonts)
+    implementation("com.google.crypto.tink:tink-android:1.21.0")
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
@@ -243,6 +249,7 @@ dependencies {
     ksp(libs.androidx.room.compiler)
     implementation(libs.kotlinx.coroutines.android)
     testImplementation(libs.junit)
+    testImplementation("org.json:json:20180813")
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(platform(libs.androidx.compose.bom))

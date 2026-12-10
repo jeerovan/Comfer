@@ -21,8 +21,10 @@ import javax.crypto.spec.SecretKeySpec
     val content:String="",val salt:String?=null,val nonce:String?=null,val sha256:String,val size:Long,
     val count:Int,val external:Boolean=false)
 /** Recovery journal carries only existing device ciphertext, including private drafts. */
-@Serializable data class NotesLocalRow(val id:String,val payload:String,val protected:Boolean=false,val revision:Long=0,val notebook:String="",val deletedAt:Long?=null,val noteId:String="")
-@Serializable data class NotesLocalSnapshot(val notes:List<NotesLocalRow>,val drafts:List<NotesLocalRow>,val labels:List<NotesLocalRow>,val state:NotesLocalRow?,val generation:Long=0,val keyGeneration:String="")
+@Serializable data class NotesLocalRow(val id:String,val payload:String,val protected:Boolean=false,val revision:Long=0,val notebook:String="",val deletedAt:Long?=null,val noteId:String="",val authoredEdit:String?=null,val creationScope:String?=null)
+@Serializable data class NotesLocalHead(val scope:String,val noteId:String,val revision:Long,val hash:String,val pending:String?=null)
+@Serializable data class NotesLocalPhoto(val id:String,val noteId:String?,val draftId:String?,val payload:String)
+@Serializable data class NotesLocalSnapshot(val notes:List<NotesLocalRow>,val drafts:List<NotesLocalRow>,val labels:List<NotesLocalRow>,val state:NotesLocalRow?,val generation:Long=0,val keyGeneration:String="",val heads:List<NotesLocalHead> = emptyList(),val rankFloor:Long? = null,val photos:List<NotesLocalPhoto> = emptyList())
 object NotesBackup {
     const val ENTRY="notes/content.bin"
     const val MAX_BYTES=128L*1024*1024
@@ -82,28 +84,32 @@ object NotesBackup {
     suspend fun requiresAuthentication(context:Context):Boolean {
         val dao=NotesDatabase.get(context).dao()
         if(dao.state()?.moduleLocked==true)return true
-        var offset=0
-        while(true){val rows=dao.page(offset=offset);if(rows.isEmpty())break;if(rows.any{it.protected})return true;offset+=rows.size}
-        return dao.drafts().any{it.protected}
+        return dao.hasProtectedContent()
     }
     suspend fun snapshot(context:Context):NotesSnapshot {
         val store=NotesStore(NotesDatabase.get(context));store.initialize();return store.snapshot()
     }
-    suspend fun local(context:Context):NotesLocalSnapshot=NotesDatabase.get(context).withTransaction {
-        val dao=NotesDatabase.get(context).dao();val rows=mutableListOf<NoteRow>();var offset=0
+    suspend fun local(context:Context):NotesLocalSnapshot = local(NotesDatabase.get(context))
+    internal suspend fun local(db:NotesDatabase):NotesLocalSnapshot=db.withTransaction {
+        val dao=db.dao();val rows=mutableListOf<NoteRow>();var offset=0
         while(true){val page=dao.page(offset=offset);if(page.isEmpty())break;rows+=page;offset+=page.size}
         val state=dao.state()
-        NotesLocalSnapshot(rows.map{NotesLocalRow(it.id,b64(it.payload),it.protected,it.revision,it.notebook,it.deletedAt)},
-            dao.drafts().map{NotesLocalRow(it.id,b64(it.payload),it.protected,it.revision,noteId=it.noteId)},
-            dao.labels().map{NotesLocalRow(it.id,b64(it.payload))},state?.let{NotesLocalRow("1",b64(it.payload),it.moduleLocked)},state?.generation?:0,state?.keyGeneration.orEmpty())
+        NotesLocalSnapshot(rows.map{NotesLocalRow(it.id,b64(it.payload),it.protected,it.revision,it.notebook,it.deletedAt,authoredEdit=it.authoredEdit?.let(::b64))},
+            dao.drafts().map{NotesLocalRow(it.id,b64(it.payload),it.protected,it.revision,noteId=it.noteId,authoredEdit=it.authoredEdit?.let(::b64),creationScope=it.creationScope)},
+            dao.labels().map{NotesLocalRow(it.id,b64(it.payload))},state?.let{NotesLocalRow("1",b64(it.payload),it.moduleLocked)},state?.generation?:0,state?.keyGeneration.orEmpty(),
+            dao.allSyncHeads().map { NotesLocalHead(it.scope,it.noteId,it.cloudRevision,b64(it.payloadHash),it.pendingUpload?.let(::b64)) },state?.rankFloor,
+            dao.allPhotoIds().map { id -> requireNotNull(dao.photo(id)).let { NotesLocalPhoto(id,it.noteId,it.draftId,b64(it.payload)) } })
     }
-    suspend fun restoreLocal(context:Context,snapshot:NotesLocalSnapshot)=NotesDatabase.get(context).withTransaction {
-        val dao=NotesDatabase.get(context).dao();val generation=maxOf(snapshot.generation,dao.state()?.generation?:0)+1
-        dao.clearNotes();dao.clearDrafts();dao.clearLabels();dao.clearState()
-        snapshot.notes.forEach{dao.put(NoteRow(it.id,bytes(it.payload),it.protected,it.revision,it.notebook,it.deletedAt))}
-        snapshot.drafts.forEach{dao.putDraft(NoteDraftRow(it.id,it.noteId,bytes(it.payload),it.protected,it.revision))}
+    suspend fun restoreLocal(context:Context,snapshot:NotesLocalSnapshot) = restoreLocal(NotesDatabase.get(context),snapshot)
+    internal suspend fun restoreLocal(db:NotesDatabase,snapshot:NotesLocalSnapshot)=db.withTransaction {
+        val dao=db.dao();val generation=maxOf(snapshot.generation,dao.state()?.generation?:0)+1
+        dao.clearOrderIntents();dao.clearNotes();dao.clearDrafts();dao.clearLabels();dao.clearState()
+        snapshot.notes.forEach{dao.put(NoteRow(it.id,bytes(it.payload),it.protected,it.revision,it.notebook,it.deletedAt,it.authoredEdit?.let(::bytes)))}
+        snapshot.drafts.forEach{dao.putDraft(NoteDraftRow(it.id,it.noteId,bytes(it.payload),it.protected,it.revision,it.authoredEdit?.let(::bytes),it.creationScope))}
+        snapshot.photos.forEach { dao.addPhoto(NotePhotoRow(it.id,it.noteId,it.draftId,bytes(it.payload))) }
+        snapshot.heads.forEach{dao.putSyncHead(NoteSyncHead(it.scope,it.noteId,it.revision,bytes(it.hash),it.pending?.let(::bytes)))}
         snapshot.labels.forEach{dao.putLabel(NoteLabelRow(it.id,bytes(it.payload)))}
-        snapshot.state?.let{dao.putState(NotesStateRow(payload=bytes(it.payload),generation=generation,moduleLocked=it.protected,keyGeneration=snapshot.keyGeneration))}
+        snapshot.state?.let{dao.putState(NotesStateRow(payload=bytes(it.payload),generation=generation,moduleLocked=it.protected,keyGeneration=snapshot.keyGeneration,rankFloor=snapshot.rankFloor))}
     }
     /** Import defaults to keeping both conflicting versions, never replacing a newer edit. */
     fun merge(current:NotesSnapshot,incoming:NotesSnapshot):NotesSnapshot {

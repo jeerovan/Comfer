@@ -182,11 +182,12 @@ class AnrDeviceStressTest {
                     manager.startListening()
                 }
                 instrumentation.waitForIdleSync()
-                fun listeningHosts(): Set<Int> {
+                fun listeningHosts(removedHostId: Int? = null): Set<Int> {
                     val dump = shell("dumpsys appwidget").substringAfter("Hosts:").substringBefore("Grants:")
                     // All three allocated IDs have service records, even before a view exists.
                     return hostIds.filter { hostId ->
                         val marker = "hostId:$hostId, pkg:${context.packageName}}"
+                        if (hostId == removedHostId && marker !in dump) return@filter false
                         assertTrue("Missing fixture host $hostId", dump.contains(marker))
                         val callbacks = dump.substringAfter(marker).trimStart().lineSequence().first()
                         assertTrue("Missing callbacks field for $hostId", callbacks.startsWith("callbacks="))
@@ -239,6 +240,34 @@ class AnrDeviceStressTest {
                         }
                     }
                     probe.assertResponsive()
+                }
+
+                // A second ID on the same host must survive both a cancelled bind
+                // and removal of its sibling. Other panes remain independent.
+                val main = hosts.first()
+                val survivor = main.allocateAppWidgetId()
+                assertTrue(manager.appWidgetManager.bindAppWidgetIdIfAllowed(survivor, provider))
+                lateinit var survivorView: AppWidgetHostView
+                scenario.onActivity { activity ->
+                    survivorView = main.createView(activity, survivor, manager.appWidgetManager.getAppWidgetInfo(survivor))
+                    container.addView(survivorView, 0, LinearLayout.LayoutParams(-1, 160))
+                }
+                main.deleteAppWidgetId(main.allocateAppWidgetId())
+                main.deleteAppWidgetId(ids.first())
+                scenario.onActivity { manager.stopListening() }
+                await("all surviving providers stop") { listeningHosts().isEmpty() }
+                val update = RemoteViews("android", android.R.layout.simple_list_item_1)
+                update.setTextViewText(android.R.id.text1, "Second widget survived")
+                manager.appWidgetManager.updateAppWidget(survivor, update)
+                scenario.onActivity { manager.startListening() }
+                await("surviving ID receives the pending update") {
+                    var received = false
+                    scenario.onActivity { received = survivorView.findViewById<TextView>(android.R.id.text1)?.text == "Second widget survived" }
+                    received && listeningHosts() == hostIds.toSet()
+                }
+                main.deleteAppWidgetId(survivor)
+                await("only the populated side panes remain registered") {
+                    listeningHosts(removedHostId = hostIds.first()) == hostIds.drop(1).toSet()
                 }
             }
         } finally {

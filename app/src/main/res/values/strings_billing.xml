@@ -1,0 +1,21 @@
+<resources>
+    <string name="billing_title">Cloud sync</string>
+    <string name="billing_email">Jeero account email</string>
+    <string name="billing_code">Six-digit code</string>
+    <string name="billing_send">Email me a code</string>
+    <string name="billing_resend">Send another sign-in code</string>
+    <string name="billing_sign_in">Verify email</string>
+    <string name="billing_sign_out">Sign out</string>
+    <string name="billing_buy">Subscribe · %1$s per year</string>
+    <string name="billing_restore">Restore purchases</string>
+    <string name="billing_refresh">Refresh status</string>
+    <string name="billing_active">Your account has cloud sync access.</string>
+    <string name="billing_inactive">Subscribe to enable cloud sync for your account.</string>
+    <string name="billing_pending">Purchase received. Refresh to check access.</string>
+    <string name="billing_no_purchase">No active subscription was found for this account.</string>
+    <string name="billing_invalid_code">Check the code or request a new one.</string>
+    <string name="billing_bound">This purchase belongs to another Jeero account. Sign in with that account to restore access.</string>
+    <string name="billing_later">Please wait a moment before trying again.</string>
+    <string name="billing_store_unavailable">Google Play billing is unavailable. Refresh to try again.</string>
+    <string name="billing_retry">Couldn’t verify your account. Please try again.</string>
+</resources>

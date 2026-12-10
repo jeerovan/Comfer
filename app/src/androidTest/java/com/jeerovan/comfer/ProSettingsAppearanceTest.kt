@@ -1,10 +1,8 @@
 package com.jeerovan.comfer
 
-import android.content.Intent
 import android.content.res.Configuration
 import android.content.res.Resources
 import android.graphics.Bitmap
-import android.os.SystemClock
 import androidx.activity.compose.setContent
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.foundation.layout.*
@@ -46,15 +44,6 @@ class ProSettingsAppearanceTest {
     private val context get() = instrumentation.targetContext
     private val args get() = InstrumentationRegistry.getArguments()
 
-    private fun changeLanguage(tag: String) {
-        context.startActivity(Intent(context, LanguageUpdateActivity::class.java)
-            .putExtra(LanguageUpdateActivity.EXTRA_LOCALE_TAG, tag).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        compose.waitUntil(10_000) {
-            var current = ""
-            instrumentation.runOnMainSync { current = AppCompatDelegate.getApplicationLocales().toLanguageTags() }
-            current == tag
-        }
-    }
 
     @Test fun themedPanelsStayReadableReachableAndMatchLocaleSources() {
         check(context.packageName.endsWith(".notificationtest"))
@@ -66,16 +55,16 @@ class ProSettingsAppearanceTest {
             scenario.onActivity { previous = AppCompatDelegate.getApplicationLocales().toLanguageTags() }
         }
         try {
-            changeLanguage("")
+            changeTestLanguage("")
             val inherited = capture(systemTag, "system")
-            changeLanguage(systemTag)
+            changeTestLanguage(systemTag)
             assertEquals("Same effective locale must give the same geometry", inherited, capture(systemTag, "app"))
             val opposite = if (systemLanguage == "ar") "en" else "ar"
-            changeLanguage(opposite)
+            changeTestLanguage(opposite)
             capture(opposite, "opposite")
-            changeLanguage("")
+            changeTestLanguage("")
             assertEquals("Restoring follow-system restores geometry", inherited, capture(systemTag, "restored"))
-        } finally { changeLanguage(previous) }
+        } finally { changeTestLanguage(previous) }
     }
 
     @Test fun colorSwatchOpensThemedPickerAndActionsStayReachable() {
@@ -181,7 +170,6 @@ class ProSettingsAppearanceTest {
                 assertTrue("Back target at least 48dp", backBounds.width >= 48 * density - 1 && backBounds.height >= 48 * density - 1)
                 if (landscape) assertTrue("Back must be below visible status bar: ${backBounds.top} < $statusTop", backBounds.top >= statusTop)
                 assertTrue("Directional header", if (rtl) backBounds.left >= title.right else backBounds.right <= title.left)
-                result += title; result += backBounds
                 screenshot("$source-$language-$night-$page-top")
                 if (page == 0) {
                     // Every label remains laid out; scroll each to expose clipping hidden below the fold.
@@ -231,6 +219,9 @@ class ProSettingsAppearanceTest {
                         scenario.onActivity { if (page == 1) model.setTimeLayoutId(original) else model.setDateLayoutId(original) }
                     }
                 }
+                // Compare the fixed header after the page interaction, once its async font has loaded.
+                result += compose.onNodeWithTag("pro-panel-title").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                result += compose.onNodeWithContentDescription(back).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
                 screenshot("$source-$language-$night-$page-bottom")
             }
         }

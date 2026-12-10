@@ -10,7 +10,7 @@ import android.util.Base64
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 
-/** Photos live inside the existing encrypted note payload, never in a plaintext disk cache. */
+/** The note store encrypts imported images and retains their dimensions and canvas positions. */
 internal object NotesImages {
     fun read(context:Context,uri:Uri):NoteImage {
         val bytes=(context.contentResolver.openInputStream(uri)?:error("Image is unavailable")).use { input->

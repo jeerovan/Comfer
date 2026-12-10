@@ -51,7 +51,7 @@ class SettingsCategoryNavigationTest {
             SettingsPage.PERFORMANCE to R.string.title_battery_saver,
             SettingsPage.PROTECTION to R.string.protection_timeout,
             SettingsPage.BACKUP to R.string.title_backup,
-            SettingsPage.SUPPORT to R.string.more_from_jeerovan,
+            SettingsPage.SUPPORT to R.string.title_feedback,
         )
         for ((page, example) in examples) {
             open(page)
@@ -71,6 +71,21 @@ class SettingsCategoryNavigationTest {
         compose.onNode(isDialog()).assertExists()
         InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
         compose.onNodeWithTag("settings-category-language").assertIsDisplayed()
+    }
+
+    @Test fun featuredAppsAppearAboveRootCategories() {
+        ready()
+        val list = compose.onNodeWithTag("settings-list")
+        for (name in listOf("TechNews24", "FiFe", "Parcel Party")) {
+            list.performScrollToNode(hasText(name))
+            compose.onNodeWithText(name).assertIsDisplayed().assertHasClickAction()
+        }
+        val heading = compose.activity.getString(R.string.more_from_jeerovan)
+        list.performScrollToNode(hasText(heading, ignoreCase = true))
+        val top = compose.onNodeWithText(heading, ignoreCase = true).assertIsDisplayed().getUnclippedBoundsInRoot()
+        val game = compose.onNodeWithText("Parcel Party").assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue("Heading precedes the first listing", top.bottom <= game.top)
+        compose.onNodeWithText(compose.activity.getString(R.string.parcel_party_subtitle)).assertIsDisplayed()
     }
 
     @Test fun savedSettingAndDestinationSurviveRecreationAndSystemBack() {

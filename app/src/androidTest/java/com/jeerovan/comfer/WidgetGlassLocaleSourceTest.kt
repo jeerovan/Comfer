@@ -1,6 +1,5 @@
 package com.jeerovan.comfer
 
-import android.content.Intent
 import android.graphics.Bitmap
 import android.os.SystemClock
 import androidx.activity.compose.setContent
@@ -51,21 +50,21 @@ class WidgetGlassLocaleSourceTest {
             guide.onActivity { previous = AppCompatDelegate.getApplicationLocales().toLanguageTags() }
         }
         try {
-            changeLanguage("")
+            changeTestLanguage("")
             val inherited = capture(systemTag, "system-$systemLanguage")
-            changeLanguage(systemTag)
+            changeTestLanguage(systemTag)
             val explicit = capture(systemTag, "app-$systemLanguage-on-$systemLanguage")
             assertEquals("Selecting the system language inside the app must preserve widget geometry", inherited, explicit)
 
             val opposite = if (systemLanguage == "ar") "en" else "ar"
-            changeLanguage(opposite)
+            changeTestLanguage(opposite)
             capture(opposite, "app-$opposite-on-$systemLanguage")
 
-            changeLanguage("")
+            changeTestLanguage("")
             assertEquals("Returning to system language", inherited,
                 capture(systemTag, "system-$systemLanguage-restored"))
         } finally {
-            changeLanguage(previous)
+            changeTestLanguage(previous)
         }
     }
 
@@ -73,7 +72,7 @@ class WidgetGlassLocaleSourceTest {
         val system = requireNotNull(LocaleManagerCompat.getSystemLocales(instrumentation.targetContext)[0])
         val previous = AppCompatDelegate.getApplicationLocales().toLanguageTags()
         try {
-            changeLanguage(system.language)
+            changeTestLanguage(system.language)
             ActivityScenario.launch(GuideActivity::class.java).use { scenario ->
                 scenario.onActivity { activity ->
                     activity.setContent { WidgetDate(SettingsUiState(), Color.White, false) }
@@ -82,28 +81,10 @@ class WidgetGlassLocaleSourceTest {
                 compose.onNodeWithText(expected).assertIsDisplayed()
             }
         } finally {
-            changeLanguage(previous)
+            changeTestLanguage(previous)
         }
     }
 
-    private fun changeLanguage(tag: String) {
-        // Exercise the same trampoline used by the language picker in Settings.
-        instrumentation.targetContext.startActivity(
-            Intent(instrumentation.targetContext, LanguageUpdateActivity::class.java)
-                .putExtra(LanguageUpdateActivity.EXTRA_LOCALE_TAG, tag)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        )
-        val deadline = SystemClock.uptimeMillis() + 10000
-        do {
-            var current = ""
-            instrumentation.runOnMainSync {
-                current = AppCompatDelegate.getApplicationLocales().toLanguageTags()
-            }
-            if (current == tag) return
-            SystemClock.sleep(50)
-        } while (SystemClock.uptimeMillis() < deadline)
-        fail("LanguageUpdateActivity did not apply '$tag'")
-    }
 
     private fun capture(tag: String, name: String): List<List<Float>> {
         val expectedLanguage = Locale.forLanguageTag(tag).language
@@ -148,7 +129,9 @@ class WidgetGlassLocaleSourceTest {
                                     Color.White, false, BatteryState(65, true))
                             }
                             Box(Modifier.testTag("notifications")) {
-                                NotificationIconRow(settings = settings.copy(hasNotificationAccess = true, notificationSize = 16),
+                                // Keep live notification arrivals from changing the row width between locale captures.
+                                NotificationIconRow(maxVisibleIcons = 1,
+                                    settings = settings.copy(hasNotificationAccess = true, notificationSize = 16),
                                     foregroundColor = Color.White, showBorder = false)
                             }
                         }

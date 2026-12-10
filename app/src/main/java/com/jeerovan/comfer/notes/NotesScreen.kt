@@ -177,8 +177,6 @@ import kotlinx.coroutines.*
     }
     if(options&&model.collection) ModalBottomSheet(containerColor=MaterialTheme.colorScheme.surfaceContainer.copy(alpha=.9f),contentColor=MaterialTheme.colorScheme.onSurface,tonalElevation=0.dp,onDismissRequest={options=false},sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true)) {
         Column(Modifier.padding(horizontal=20.dp).padding(bottom=24.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-            Text(resources.getString(R.string.tasks_sort),style=MaterialTheme.typography.titleMedium)
-            FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) { listOf("updated" to R.string.module_updated,"created" to R.string.module_created,"title" to R.string.ui_title,"manual" to R.string.module_manual).forEach{(sort,label)->FilterChip(model.prefs.sort==sort,{model.updatePreferences(model.prefs.copy(sort=sort))},{Text(resources.getString(label))})} }
             Row(verticalAlignment=Alignment.CenterVertically){Text(resources.getString(R.string.module_grid_view),Modifier.weight(1f));Switch(model.prefs.grid,{model.updatePreferences(model.prefs.copy(grid=it))},Modifier.scale(.7f))}
             Row(verticalAlignment=Alignment.CenterVertically){Text(resources.getString(R.string.module_protect_notes),Modifier.weight(1f));Switch(model.prefs.moduleLocked,{value->options=false;unlock{model.updatePreferences(model.prefs.copy(moduleLocked=value))}},Modifier.scale(.7f))}
             ListItem(headlineContent={Text(if(model.view=="Bin") resources.getString(R.string.workspace_notes) else resources.getString(R.string.module_bin))},supportingContent={Text(if(model.view=="Bin")resources.getString(R.string.module_return_to_your_notes) else resources.getString(R.string.module_deleted_notes_are_kept_for_7_days))},modifier=Modifier.clickable{options=false;if(!model.collection)model.browse();model.switchView(if(model.view=="Bin")"Notes" else "Bin")},colors=ListItemDefaults.colors(containerColor=Color.Transparent))
@@ -244,8 +242,10 @@ internal val noteColors=listOf("default" to R.string.module_default,"rose" to R.
         val text=note.content.asText().text
         val matches=remember(text,query){NotesSearch.matches(text,query)}
         val start=(matches.firstOrNull()?.start?.minus(40)?:0).coerceAtLeast(0);val end=(start+200).coerceAtMost(text.length)
-        val display=Regex("(?m)^\\[([ xX])\\] ").replace(text){if(it.groupValues[1]==" ")"○   " else "●   "}
-        if(text.isNotEmpty())Text(buildAnnotatedString{append(display.substring(start,end));matches.filter{it.start>=start&&it.end<=end}.forEach{addStyle(SpanStyle(background=colors.tertiaryContainer,color=colors.onTertiaryContainer),it.start-start,it.end-start)}},maxLines=4)
+        // Include one preceding character so a clipped mid-line marker stays literal.
+        val from=(start-1).coerceAtLeast(0)
+        val display=Regex("(?m)^\\[([ xX])\\] ").replace(text.substring(from,end)){if(it.groupValues[1]==" ")"○   " else "●   "}
+        if(text.isNotEmpty())Text(buildAnnotatedString{append(display.substring(start-from));matches.filter{it.start>=start&&it.end<=end}.forEach{addStyle(SpanStyle(background=colors.tertiaryContainer,color=colors.onTertiaryContainer),it.start-start,it.end-start)}},maxLines=4)
         if(note.tags.isNotEmpty())FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp),verticalArrangement=Arrangement.spacedBy(4.dp),modifier=Modifier.padding(top=8.dp)){labels.filter{it.id in note.tags}.forEach{label->Surface(shape=MaterialTheme.shapes.small,color=Color.Transparent,contentColor=colors.onSurfaceVariant,border=BorderStroke(1.dp,colors.outlineVariant)){Text(label.name,Modifier.padding(horizontal=10.dp,vertical=4.dp),style=MaterialTheme.typography.labelMedium)}}}
     }}
 }

@@ -23,6 +23,11 @@ import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.catch
@@ -55,13 +60,18 @@ fun LongPressHint(
 ) {
     val app = LocalContext.current.applicationContext as ComferApp
     val animated by app.holdHintAnimationsEnabled.collectAsState()
-    val holdEnd = 150 + LocalViewConfiguration.current.longPressTimeoutMillis.toInt()
-    val cycleEnd = holdEnd + 1400
+    val config = LocalViewConfiguration.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var sampledTimeout by remember(config) { mutableStateOf<Int?>(null) }
+    val timeout = sampledTimeout
+    var beforeFade = true
     var hold = 1f
     var travel = 0f
     var opacity = 1f
-    // Start the demonstration clock on entry, but keep the resting pose until motion is allowed.
-    if (animated != false) {
+    // A new timeout starts a new demonstration with matching fill, drag and fade timings.
+    if (animated != false && timeout != null) key(timeout) {
+        val holdEnd = 150 + timeout
+        val cycleEnd = holdEnd + 1400
         val transition = rememberInfiniteTransition(label = "holdGuide")
         val progress by transition.animateFloat(0f, 1f, infiniteRepeatable(keyframes {
             durationMillis = cycleEnd
@@ -83,10 +93,20 @@ fun LongPressHint(
             1f at cycleEnd - 200
             0f at cycleEnd
         }), label = "release")
+        beforeFade = alpha == 1f
         if (animated == true) {
             hold = progress
             travel = movement
             opacity = alpha
+        }
+    }
+    // The fade ends once per demonstration. Read the platform setting on entry, on
+    // resume, and at that boundary. Android 11 can take a process-wide lock here.
+    if (animated != false && beforeFade) {
+        LaunchedEffect(config, lifecycle) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                sampledTimeout = withContext(Dispatchers.IO) { config.longPressTimeoutMillis.toInt() }
+            }
         }
     }
     Box(

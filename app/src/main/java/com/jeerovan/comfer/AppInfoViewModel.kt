@@ -846,6 +846,7 @@ class AppInfoViewModel(application: Application) : AndroidViewModel(application)
     ): AppInfo? {
         var source: AppInfo? = null
         return try {
+            val revision = RenderedIconCache.revision
             val key = appearance.key(info, serial, edge)
             val build: suspend () -> Bitmap? = {
                 source = createAppInfo(context, info, themed, colors, light, appearance.pack)
@@ -858,7 +859,9 @@ class AppInfoViewModel(application: Application) : AndroidViewModel(application)
                 RenderedIconCache.reportFailure()
                 return source
             }
-            val label = source?.label ?: withContext(packageManagerDispatcher) { info.label.toString().trim() }
+            val label = RenderedIconCache.resolveLabel(context, key, appearance.labelScope(info), revision, source?.label) {
+                withContext(packageManagerDispatcher) { info.label.toString().trim() }
+            }
             val art = LauncherIconBitmap(context.resources, bitmap)
             AppInfo(null, art, label, 1f, info.componentName.packageName, art, info.componentName, info.user)
         } catch (e: CancellationException) {

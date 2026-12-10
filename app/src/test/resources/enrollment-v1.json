@@ -1,0 +1,41 @@
+{
+  "account": "00000000-0000-4000-8000-000000000001",
+  "generation": "00000000-0000-4000-8000-000000000002",
+  "entropy": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "master": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+  "identity": "FKNTIueH_jpy4OU2L12sq55Ie3vG0b1hfRJubTDHW_A",
+  "proof": [
+    "comfer",
+    1,
+    "enrollment",
+    "https://comfer.test",
+    "https://auth.example.test/auth",
+    "subject",
+    "00000000-0000-4000-8000-000000000001",
+    "00000000-0000-4000-8000-000000000002",
+    "POST",
+    "/v1/enrollment/devices",
+    "1000",
+    "nonce",
+    "body",
+    "token"
+  ],
+  "signature": "w8aETlwz44zbyvKNwmSlWLmKe2bR7AG1AHydPijNu2PgAI3njiZ5mBmeI5Iv77WDbEYj9KXFNo0Fa5RKvVaKDg",
+  "root": {
+    "ownershipPublicKey": "LFD3KKeh1r137-OZ9RpTs6aKwz2ce6nYBGdbVqaaib4",
+    "masterEnvelope": {
+      "version": 1,
+      "algorithm": "xchacha20poly1305-ietf",
+      "keyEpoch": 1,
+      "nonce": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB",
+      "ciphertext": "-ORB5WYzaGioEWBd52hTXWdjXZVZTfyXxXNIN3yiuZECAzVTzbcZWPAJwEjTFiWT"
+    },
+    "identityEnvelope": {
+      "version": 1,
+      "algorithm": "xchacha20poly1305-ietf",
+      "keyEpoch": 1,
+      "nonce": "AgICAgICAgICAgICAgICAgICAgICAgIC",
+      "ciphertext": "skJhBgnj5y-LXkaa2G5xFyknF7MkxUoBlIXt16x-eL7pVvkkCcD_h1qGJ1zCjDgJ"
+    }
+  }
+}

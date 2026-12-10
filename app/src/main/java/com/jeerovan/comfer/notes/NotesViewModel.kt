@@ -2,8 +2,6 @@ package com.jeerovan.comfer.notes
 
 import android.app.Application
 import android.net.Uri
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 import androidx.room.withTransaction
 import androidx.compose.runtime.*
 import androidx.compose.ui.text.TextRange
@@ -16,7 +14,31 @@ import kotlinx.coroutines.sync.withLock
 
 class NotesViewModel(application: Application) : AndroidViewModel(application) {
     private var store = NotesStore(NotesDatabase.get(application))
+    private val editorClaim=NoteEditorClaim()
+    override fun onCleared() { editorClaim.release(); super.onCleared() }
     private val saving = Mutex()
+    private val noteEnrollment by lazy {
+        com.jeerovan.comfer.LauncherEnrollment(application,com.jeerovan.comfer.PlayBillingAccount(application))
+    }
+    private var cloudRefresh: Job? = null
+    private var refreshAgain = false
+
+    fun requestNoteSync() {
+        if (!ready) return
+        if (cloudRefresh?.isActive == true) {
+            refreshAgain = true
+            return
+        }
+        cloudRefresh = viewModelScope.launch {
+            do {
+                refreshAgain = false
+                try { noteEnrollment.syncEnrolledNotes(store) }
+                catch (e:CancellationException) { throw e }
+                catch (_:Exception) { /* Keep the durable edit for the next save, resume or reconnect. */ }
+            } while (refreshAgain && ready)
+        }
+    }
+
     var ready by mutableStateOf(false); private set
     var collection by mutableStateOf(true)
     var draft by mutableStateOf<NoteDraft?>(null); private set
@@ -46,6 +68,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     var busy by mutableStateOf(false); private set
     private var saveJob: Job? = null
     private var observeJob: Job? = null
+    private var textEdit: NoteEdit? = null
     private var editVersion = 0L
     private var undoJob: Job? = null
     private val history = ArrayDeque<NoteContent>()
@@ -91,13 +114,15 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
                 val after=before+"\n\n"
                 val placed=image.copy(offset=after.length)
                 val candidate=content().copy(text=after.substringAfter('\n',""),images=images+placed)
-                require(Json.encodeToString(candidate).toByteArray().size<=900_000){"This note is full. Use a smaller image or remove an existing image."}
+                candidate.validate()
                 rememberUndo();body=TextFieldValue(candidate.text);images=candidate.images;changed();flush()
             } finally {importingImage=false}
         }
     }
     fun removeImage(id:String){rememberUndo();images=images.filterNot{it.id==id};changed()}
-    private suspend fun show(value: NoteDraft) {
+    private suspend fun show(saved: NoteDraft) {
+        val value=withContext(Dispatchers.IO) { store.openEditorDraft(saved.id,editorClaim) }
+        textEdit = null
         draft = value
         var content=value.note.content.asText()
         if(content.images.any{it.offset==null}) {
@@ -128,7 +153,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
             }
             pendingShared?.let { text ->
                 // Each received payload gets its own draft; existing failures remain in storage.
-                val incoming=withContext(Dispatchers.IO){store.newDraft(NoteContent(text=text))}
+                val incoming=withContext(Dispatchers.IO){store.newDraft(NoteContent(text=text),creationScope=noteEnrollment.creationScope())}
                 pendingShared=null
                 if(flush()) { show(incoming);collection=false;recovery=true;flush() }
                 else error="Your previous draft couldn't save and is still here. Shared text was kept as a separate recovered draft."
@@ -136,16 +161,17 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
             if(status == "Saving") flush()
             recoveredDrafts=withContext(Dispatchers.IO){store.drafts()}
             ready=true
+            requestNoteSync()
             consumeImage()
             observeJob?.cancel()
             observeJob=viewModelScope.launch {
                 val cache=mutableMapOf<String,Pair<Pair<Long,Int>,Note>>()
-                store.dao.observeRows().collect { rows ->
+                store.dao.observeRowPrefixes().collect { rows ->
                     try {
                         val visible=withContext(Dispatchers.IO) {
                             if(prefs.moduleLocked) NotesSession.requireUnlocked()
-                            rows.filter { !it.protected || NotesSession.unlocked() }.map { row ->
-                                cache[row.id]?.takeIf { it.first == (row.revision to row.payload.contentHashCode()) }?.second ?: store.decode(row).also { cache[row.id]=(row.revision to row.payload.contentHashCode()) to it }
+                            rows.filter { !it.protected || NotesSession.unlocked() }.mapNotNull { row ->
+                                cache[row.id]?.takeIf { it.first == (row.revision to row.payload.contentHashCode()) }?.second ?: store.visibleNote(row)?.also { cache[row.id]=(row.revision to row.payload.contentHashCode()) to it }
                             }
                         }
                         cache.keys.retainAll(visible.map{it.id}.toSet());notes=visible;lockedCount=rows.size-visible.size
@@ -156,11 +182,18 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     } }
     /** UI state is never placed in savedInstanceState. Activity removes sensitive composition on lock. */
     fun background() {
+        cloudRefresh?.cancel()
         saveJob?.cancel(); observeJob?.cancel(); notes=emptyList();ready=false;query="";selected=emptySet();undo=null;error=null;recoveredDrafts=emptyList()
         // Retain the in-memory editor buffer for authenticated retry; last durable draft survives death.
     }
     fun updateBody(value: TextFieldValue) {
         if(value.text != body.text) { rememberUndo(); body=value;changed() } else body=value
+    }
+    fun selectCanvas(range: TextRange) {
+        val offset=title.length + if(body.text.isEmpty()) 0 else 1
+        body=body.copy(selection=TextRange((range.start-offset).coerceIn(0,body.text.length),(range.end-offset).coerceIn(0,body.text.length)))
+        if(canvasSelection!=range) typingStyles=marks.filter { if(range.collapsed)range.start>it.start&&range.start<=it.end else range.min>=it.start&&range.min<it.end }.associate {it.kind to it.value}
+        canvasSelection=range
     }
     fun updateCanvas(value: TextFieldValue,listEdit:Boolean=false,segment:Int=0) {
         val heading=value.text.substringBefore('\n')
@@ -169,11 +202,13 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         val selection=TextRange((value.selection.start-offset).coerceIn(0,text.length),(value.selection.end-offset).coerceIn(0,text.length))
         if(heading!=title || text!=body.text) {
             rememberUndo()
-            val before=NoteFormatting.canvas(content())
-            val delta=NoteFormatting.change(before,value.text)
-            images=NoteFormatting.rebaseImages(images,before,value.text,segment)
-            marks=if(listEdit)NoteFormatting.rebaseList(marks,before,value.text)else NoteFormatting.rebase(marks,before,value.text)
-            if(delta.newEnd>delta.start)typingStyles.forEach{(kind,style)->marks=NoteFormatting.apply(marks,delta.start,delta.newEnd,kind,style,false)}
+            if (images.isNotEmpty() || marks.isNotEmpty() || typingStyles.isNotEmpty()) {
+                val before=NoteFormatting.canvas(content())
+                val delta=NoteFormatting.change(before,value.text)
+                images=NoteFormatting.rebaseImages(images,before,value.text,segment)
+                marks=if(listEdit)NoteFormatting.rebaseList(marks,before,value.text)else NoteFormatting.rebase(marks,before,value.text)
+                if(delta.newEnd>delta.start)typingStyles.forEach{(kind,style)->marks=NoteFormatting.apply(marks,delta.start,delta.newEnd,kind,style,false)}
+            }
             title=heading;body=TextFieldValue(text,selection);changed()
         } else {
             body=body.copy(selection=selection)
@@ -181,28 +216,40 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         }
         canvasSelection=value.selection
     }
-    private fun rememberUndo() { history.addLast(content());if(history.size>50)history.removeFirst();future.clear() }
+    private fun rememberUndo() {
+        history.addLast(content())
+        var chars=history.sumOf { it.title.length.toLong()+it.text.length }
+        while(history.size>1 && (history.size>50 || chars>8L*1024*1024)){
+            val removed=history.removeFirst()
+            chars-=removed.title.length.toLong()+removed.text.length
+        }
+        future.clear()
+    }
     private fun applyContent(value:NoteContent) { title=value.title;body=TextFieldValue(value.text);marks=value.marks;images=value.images;typingStyles=emptyMap();changed() }
     fun undoEdit() { if(history.isNotEmpty()){future.addLast(content());applyContent(history.removeLast())} }
     fun redoEdit() { if(future.isNotEmpty()){history.addLast(content());applyContent(future.removeLast())} }
     private fun changed() {
+        textEdit = NoteEdit.now()
         editVersion++;status="Saving";saveJob?.cancel()
         saveJob=action { delay(350);flush() }
     }
     suspend fun flush(): Boolean = saving.withLock {
         val current=draft ?: return@withLock true
         val version=editVersion
+        val authored=textEdit
         val updated=current.copy(note=current.note.copy(content=content()),selectionStart=body.selection.start,selectionEnd=body.selection.end)
         if(updated.note == current.note && current.baseRevision >= 0 && status != "Saving" && status != "Couldn't save") return@withLock true
         try {
             // Non-cancellable commit finishes atomically. UI edits arriving meanwhile stay in the buffer.
             withContext(NonCancellable + Dispatchers.IO) {
-                val durable=store.saveDraft(updated)
+                val durable=store.saveDraft(updated,authored)
                 withContext(Dispatchers.Main.immediate) { draft=durable }
-                val saved=store.commit(durable)
+                val saved=store.commit(durable,creationScope=if(durable.baseRevision<0) noteEnrollment.creationScope() else null)
                 withContext(Dispatchers.Main.immediate) { draft=saved }
             }
-            if(version==editVersion){status=if(updated.note.content.meaningful || current.baseRevision>=0)"Saved" else "";recovery=false}
+            if ((authored != null && updated.note.content != current.note.content) ||
+                (current.baseRevision < 0 && draft?.baseRevision == 0L)) requestNoteSync()
+            if(version==editVersion){textEdit=null;status=if(updated.note.content.meaningful || current.baseRevision>=0)"Saved" else "";recovery=false}
             true
         } catch(e: CancellationException) {
             // A newer edit/backgrounding may cancel the caller while the atomic write completes.
@@ -213,7 +260,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     fun retry() = action { flush() }
     fun browse() = action {
         saveJob?.cancel()
-        if(flush()){draft?.let { withContext(Dispatchers.IO){store.finishDraft(it)} };draft=null;recoveredDrafts=withContext(Dispatchers.IO){store.drafts()};collection=true}
+        if(flush()){draft?.let { withContext(Dispatchers.IO){store.finishDraft(it)} };draft=null;recoveredDrafts=withContext(Dispatchers.IO){store.drafts()};collection=true;requestNoteSync()}
     }
     fun resumeDraft(id:String) = action {
         saveJob?.cancel();if(!flush())return@action
@@ -224,7 +271,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     fun capture() = action {
         saveJob?.cancel();if(!flush())return@action
         draft?.let { withContext(Dispatchers.IO){store.finishDraft(it)} }
-        show(withContext(Dispatchers.IO){store.newDraft()});collection=false;switchView("Notes")
+        show(withContext(Dispatchers.IO){store.newDraft(creationScope=noteEnrollment.creationScope())});collection=false;switchView("Notes")
     }
     fun open(note: Note, query:String="") = action {
         saveJob?.cancel();if(!flush())return@action
@@ -234,7 +281,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     }
     fun saveCopy() = action {
         store=NotesStore(NotesDatabase.get(getApplication()));withContext(Dispatchers.IO){store.initialize()}
-        val copy=withContext(Dispatchers.IO){store.newDraft(content(), protected=draft?.note?.protected == true)}
+        val copy=withContext(Dispatchers.IO){store.newDraft(content(), protected=draft?.note?.protected == true, creationScope=noteEnrollment.creationScope())}
         show(copy);flush()
     }
     fun editMetadata(change:(Note)->Note) = action {
@@ -263,16 +310,21 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         undoJob?.cancel()
         undo=deletions.takeIf{it.isNotEmpty()}?.let{pairs->pairs.map{it.first} to pairs.map{it.second}}
         selected=emptySet()
+        if (targets.zip(changed).any { (before,after) -> before.deletedAt!=after.deletedAt || before.pinned!=after.pinned }) requestNoteSync()
         if(undo!=null)undoJob=viewModelScope.launch{delay(5000);undo=null}
     }
-    fun undoBatch() = action { undo?.let{withContext(Dispatchers.IO){store.undo(it.first,it.second)}};undo=null }
-    fun purge(targets:List<Note>) = action { withContext(Dispatchers.IO){store.db.withTransactionCompat { targets.forEach{store.purge(it)} }} }
-    fun reorder(targets:List<Note>) = action {
+    fun undoBatch() = action { undo?.let{withContext(Dispatchers.IO){store.undo(it.first,it.second)};requestNoteSync()};undo=null }
+    fun purge(targets:List<Note>) = action { withContext(Dispatchers.IO){store.db.withTransactionCompat { targets.forEach{store.purge(it)} }}; requestNoteSync() }
+    fun reorder(targets:List<Note>) {
+        val drop=NoteEdit.now()
+        action {
         withContext(Dispatchers.IO){store.db.withTransactionCompat {
-            store.reorder(targets)
+            store.reorder(targets,drop)
             store.preferences(prefs.copy(sort="manual",notebook=null))
         }}
         prefs=prefs.copy(sort="manual",notebook=null);selected=emptySet()
+        requestNoteSync()
+        }
     }
     fun toggleLabel(targets:List<Note>,label:NoteLabel) {
         val remove=targets.all{label.id in it.tags}
@@ -288,12 +340,13 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     }
     fun filtered(query:String):List<Note> {
         val names=labels.associate { it.id to it.name }
+        val cutoff = System.currentTimeMillis() - 7L*24*60*60*1000
         val filtered=notes.filter { n ->
-            (if(view=="Bin") n.deletedAt!=null else n.deletedAt==null) &&
-                NotesSearch.contains(n.content.title+"\n"+n.content.searchableText+"\n"+n.tags.mapNotNull{names[it]}.joinToString(" "),query)
+            (if(view=="Bin") n.deletedAt?.let { it>cutoff }==true else n.deletedAt==null) &&
+                (query.isBlank() || NotesSearch.contains(n.content.title+"\n"+n.content.searchableText+"\n"+n.tags.mapNotNull{names[it]}.joinToString(" "),query))
         }
-        val comparator=when(prefs.sort){"created"->compareByDescending<Note>{it.createdAt};"title"->compareBy{it.content.preview.lowercase()};"manual"->compareBy{it.order};else->compareByDescending{it.updatedAt}}
-        return filtered.sortedWith(compareByDescending<Note>{it.pinned}.then(comparator).thenBy{it.id})
+        if (view=="Bin") return filtered.sortedWith(compareByDescending<Note>{it.deletedAt}.thenBy{it.id})
+        return filtered.sortedWith(compareByDescending<Note>{it.pinned}.thenBy{it.order}.thenBy{it.id})
     }
 }
 

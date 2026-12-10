@@ -133,7 +133,41 @@ class JournalActivity : AppCompatActivity() {
     }
     override fun onResume() { super.onResume(); com.jeerovan.comfer.ProtectionSession.enter(this) }
     override fun onPostResume() { super.onPostResume(); checkLock() }
+    private val networks by lazy { getSystemService(android.net.ConnectivityManager::class.java) }
+    private var validatedNetwork: android.net.Network? = null
+    private val connectivity = object : android.net.ConnectivityManager.NetworkCallback() {
+        override fun onCapabilitiesChanged(network: android.net.Network, caps: android.net.NetworkCapabilities) {
+            val valid = caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            runOnUiThread {
+                if (valid && validatedNetwork != network && unlocked &&
+                    lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) model.requestJournalSync()
+                if (valid) validatedNetwork = network else if (validatedNetwork == network) validatedNetwork = null
+            }
+        }
+        override fun onLost(network: android.net.Network) {
+            runOnUiThread { if (validatedNetwork == network) validatedNetwork = null }
+        }
+    }
+    private var journalPoll: kotlinx.coroutines.Job? = null
+    override fun onStart() {
+        super.onStart()
+        if (com.jeerovan.comfer.BuildConfig.COMFER_JOURNAL_SYNC) {
+            validatedNetwork = networks.activeNetwork?.takeIf {
+                networks.getNetworkCapabilities(it)?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+            }
+            networks.registerDefaultNetworkCallback(connectivity)
+            if (com.jeerovan.comfer.BuildConfig.COMFER_JOURNAL_READER) journalPoll = lifecycleScope.launch {
+                while (true) {
+                    delay(120_000)
+                    if (unlocked && validatedNetwork != null) model.requestJournalSync()
+                }
+            }
+        }
+    }
     override fun onStop() {
+        journalPoll?.cancel()
+        journalPoll = null
+        if (com.jeerovan.comfer.BuildConfig.COMFER_JOURNAL_SYNC) networks.unregisterNetworkCallback(connectivity)
         com.jeerovan.comfer.ProtectionSession.leave(this)
         model.speech.interrupt()
         if (!authenticating) {
@@ -176,6 +210,9 @@ private fun dayLabel(day: Long) = LocalDate.ofEpochDay(day).format(DateTimeForma
 @Composable
 internal fun JournalScreen(model: JournalViewModel, close: () -> Unit, authorize: ((() -> Unit) -> Unit) = { it() }, pickImage: () -> Unit = {}) {
     val context = LocalContext.current
+    val viewingZone by produceState(ZoneId.systemDefault(), context) {
+        com.jeerovan.comfer.clockTimeUpdates(context).collect { value = ZoneId.systemDefault() }
+    }
     val resources = LocalResources.current
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -418,12 +455,12 @@ internal fun JournalScreen(model: JournalViewModel, close: () -> Unit, authorize
                                     entry.needsReview?.let { Text(stringResource(R.string.journal_needs_review), style = MaterialTheme.typography.labelSmall) }
                                     val timestamp = if (editing?.id == entry.id) editDraft?.createdAt ?: entry.createdAt else entry.createdAt
                                     val shownDay = if (editing?.id == entry.id) editDraft?.day ?: entry.day else entry.day
-                                    val created = Instant.ofEpochMilli(timestamp).atZone(ZoneId.of(entry.zone))
+                                    val created = Instant.ofEpochMilli(timestamp).atZone(viewingZone)
                                     Text(if (created.toLocalDate().toEpochDay() == shownDay) created.format(DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT))
                                         else created.format(DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)),
                                         style = MaterialTheme.typography.labelSmall, color = mutedGray,
                                         modifier = Modifier.align(Alignment.End).testTag("journal-time-${entry.id}").clickable(enabled = !capturing && !busy && (editing == null || editing?.id == entry.id)) {
-                                            dateRequest = JournalDateRequest(timestamp, entry.zone, entry)
+                                            dateRequest = JournalDateRequest(timestamp, viewingZone.id, entry)
                                         }.padding(top = 8.dp, bottom = 4.dp))
 
 
@@ -579,7 +616,10 @@ internal fun JournalScreen(model: JournalViewModel, close: () -> Unit, authorize
                 if (request.entry == null) selectDay(Instant.ofEpochMilli(value).atZone(ZoneId.of(request.zone)).toLocalDate().toEpochDay())
                 else {
                     if (editing == null) model.beginEdit(request.entry)
-                    model.changeEdit(createdAt = value)
+                    val pickerZone = ZoneId.of(request.zone)
+                    val selectedDay = Instant.ofEpochMilli(value).atZone(pickerZone).toLocalDate()
+                    val previousDay = Instant.ofEpochMilli(request.timestamp).atZone(pickerZone).toLocalDate()
+                    model.changeEdit(createdAt = value, day = selectedDay.takeIf { it != previousDay }?.toEpochDay())
                 }
                 dateRequest = null
             })
@@ -594,6 +634,7 @@ internal fun JournalScreen(model: JournalViewModel, close: () -> Unit, authorize
                             val batch = model.store.dao.trashForPurge()
                             if(batch.isEmpty()) break
                             batch.forEach { model.store.dao.purge(it.id, it.revision) }
+                            model.requestJournalSync()
                         }
                     }
                     undo = null
@@ -634,7 +675,7 @@ internal fun JournalScreen(model: JournalViewModel, close: () -> Unit, authorize
         confirmButton = { TextButton(onClick = { model.finishEdit(true, pendingEdit); confirmLeave = false; pendingEdit = null }) { Text(stringResource(R.string.journal_save)) } },
         dismissButton = { Row { TextButton(onClick = { model.finishEdit(false, pendingEdit); pendingEdit = null; confirmLeave = false }) { Text(stringResource(R.string.journal_discard)) }; TextButton(onClick = { confirmLeave = false; pendingEdit = null }) { Text(stringResource(R.string.journal_keep_editing)) } } })
     confirmDelete?.let { entry -> AlertDialog(onDismissRequest = { confirmDelete = null }, title = { Text(stringResource(if(entry.deletedAt == null) R.string.journal_delete_question else R.string.journal_permanent_question)) },
-        confirmButton = { TextButton(onClick = { if (entry.deletedAt == null) { model.finishEdit(false); model.delete(entry) { undo = it } } else scope.launch { try { model.store.dao.purge(entry.id, entry.revision) } catch (_: Exception) { model.error.value = "Could not delete. Your entry is still in Archive." } }; confirmDelete = null }) { Text(stringResource(R.string.journal_delete)) } },
+        confirmButton = { TextButton(onClick = { if (entry.deletedAt == null) { model.finishEdit(false); model.delete(entry) { undo = it } } else scope.launch { try { model.store.dao.purge(entry.id, entry.revision); model.requestJournalSync() } catch (_: Exception) { model.error.value = "Could not delete. Your entry is still in Archive." } }; confirmDelete = null }) { Text(stringResource(R.string.journal_delete)) } },
         dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text(stringResource(R.string.journal_cancel)) } }) }
     if (imagePreview) {
         val target = imageTarget

@@ -40,10 +40,12 @@ class HomeRoleLookupTest {
         val queriedOnMain = AtomicBoolean()
         ActivityScenario.launch(GuideActivity::class.java).use { scenario ->
             lateinit var label: String
+            lateinit var workspace: String
             try {
                 scenario.onActivity { activity ->
                     check(activity.packageName.endsWith(".notificationtest"))
                     label = activity.getString(R.string.set_default_launcher)
+                    workspace = activity.getString(R.string.home_workspace)
                     val context = object : ContextWrapper(activity) {
                         override fun getPackageManager(): PackageManager {
                             // Other Compose services also use PackageManager. Delay only the Home-role lookup.
@@ -74,7 +76,7 @@ class HomeRoleLookupTest {
                 compose.waitUntil(10_000) { entered.count == 0L }
                 compose.onNodeWithTag("home-gesture-surface").assertIsDisplayed()
                 compose.onNodeWithText(label).assertDoesNotExist()
-                compose.onNodeWithContentDescription("Workspace").performClick()
+                compose.onNodeWithContentDescription(workspace).performClick()
                 compose.onNodeWithTag("workspace-module-search").assertIsDisplayed()
                 Espresso.pressBack()
                 release.countDown()

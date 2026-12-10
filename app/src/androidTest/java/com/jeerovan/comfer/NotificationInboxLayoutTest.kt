@@ -30,7 +30,7 @@ class NotificationInboxLayoutTest {
     }
     @Test fun homeEntryShowsCommittedSetupWhilePreferenceWriteIsInFlight() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val inbox = compose.onNodeWithContentDescription(context.getString(R.string.notification_inbox))
+        val inbox = hasContentDescription(context.getString(R.string.notification_inbox))
         val editing = CountDownLatch(1)
         val allowCommit = CountDownLatch(1)
         val writer = async(Dispatchers.Default) {
@@ -43,13 +43,13 @@ class NotificationInboxLayoutTest {
         try {
             assertTrue("Edit must be in progress", editing.await(5, TimeUnit.SECONDS))
             compose.setContent { MaterialTheme { NotificationHomeEntry(24.dp, hasAccess = false) } }
-            inbox.assertIsDisplayed().assertHasClickAction()
+            compose.onNode(inbox).assertIsDisplayed().assertHasClickAction()
         } finally {
             allowCommit.countDown()
         }
         assertTrue(writer.await())
-        compose.waitForIdle()
-        inbox.assertDoesNotExist()
+        assertFalse(NotificationPreferences.state.value.setup)
+        compose.waitUntil(5_000) { compose.onAllNodes(inbox).fetchSemanticsNodes().isEmpty() }
     }
     @Test fun globalPauseLivesBelowViewChoicesAndNotOnContextPages() {
         compose.setContent { MaterialTheme { NotificationInbox(onBack = {}) } }

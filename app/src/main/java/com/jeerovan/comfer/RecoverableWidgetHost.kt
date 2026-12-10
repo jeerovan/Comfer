@@ -11,12 +11,34 @@ import android.widget.RemoteViews
 internal class RecoverableWidgetHost(
     context: Context,
     hostId: Int,
-    private val onViewRequested: (AppWidgetHost) -> Unit
+    private val onListeningEligibilityChanged: () -> Unit
 ) : AppWidgetHost(context, hostId) {
+    // Track listener IDs rather than attached views. A cached or temporarily
+    // detached widget still needs its provider updates. Bind cancellation can
+    // delete an ID on IO, while the framework creates its view on Main.
+    private val viewIds = mutableSetOf<Int>()
+    val hasWidgetViews: Boolean get() = synchronized(viewIds) { viewIds.isNotEmpty() }
+
     override fun onCreateView(context: Context, appWidgetId: Int, appWidget: AppWidgetProviderInfo): AppWidgetHostView {
         val view = RecoverableWidgetHostView(context)
-        onViewRequested(this)
+        val first = synchronized(viewIds) { viewIds.add(appWidgetId) && viewIds.size == 1 }
+        if (first) onListeningEligibilityChanged()
         return view
+    }
+
+    override fun deleteAppWidgetId(appWidgetId: Int) {
+        super.deleteAppWidgetId(appWidgetId)
+        forgetView(appWidgetId)
+    }
+
+    // Android 11+ also reports IDs removed by the widget service itself.
+    override fun onAppWidgetRemoved(appWidgetId: Int) {
+        forgetView(appWidgetId)
+    }
+
+    private fun forgetView(appWidgetId: Int) {
+        val last = synchronized(viewIds) { viewIds.remove(appWidgetId) && viewIds.isEmpty() }
+        if (last) onListeningEligibilityChanged()
     }
 }
 

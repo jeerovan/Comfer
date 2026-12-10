@@ -33,4 +33,44 @@ internal val JOURNAL_MIGRATIONS = arrayOf(
             db.execSQL("UPDATE journal_state SET storageVersion=$LEGACY_JOURNAL_STORAGE WHERE id=1")
         }
     },
+    object : Migration(5, 6) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("""CREATE TABLE IF NOT EXISTS journal_local_changes (
+                entryId TEXT NOT NULL PRIMARY KEY, revision INTEGER NOT NULL,
+                mutationId TEXT NOT NULL, editedAtMillis INTEGER NOT NULL,
+                FOREIGN KEY(entryId) REFERENCES journal_entries(id) ON UPDATE NO ACTION ON DELETE CASCADE)""")
+        }
+    },
+    object : Migration(6, 7) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("""CREATE TABLE journal_sync_links(scope TEXT NOT NULL,entryId TEXT NOT NULL,
+                cloudRevision INTEGER NOT NULL,localRevision INTEGER NOT NULL,PRIMARY KEY(scope,entryId),
+                FOREIGN KEY(entryId) REFERENCES journal_entries(id) ON UPDATE NO ACTION ON DELETE CASCADE)""")
+            db.execSQL("CREATE INDEX index_journal_sync_links_entryId ON journal_sync_links(entryId)")
+            db.execSQL("""CREATE TABLE journal_sync_purges(scope TEXT NOT NULL,entryId TEXT NOT NULL,
+                cloudRevision INTEGER NOT NULL,mutation TEXT NOT NULL,utcMicros INTEGER NOT NULL,replacement TEXT NOT NULL,
+                PRIMARY KEY(scope,entryId))""")
+        }
+    },
+    object : Migration(7, 8) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("""CREATE TABLE journal_creation_scopes(entryId TEXT NOT NULL PRIMARY KEY,
+                scope TEXT NOT NULL, FOREIGN KEY(entryId) REFERENCES journal_entries(id)
+                ON UPDATE NO ACTION ON DELETE CASCADE)""")
+            db.execSQL("CREATE INDEX index_journal_creation_scopes_scope ON journal_creation_scopes(scope)")
+        }
+    },
+    object : Migration(8, 9) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("""CREATE TABLE journal_read_progress(scope TEXT NOT NULL PRIMARY KEY, cursor TEXT,
+                snapshot TEXT, page TEXT, finishing INTEGER NOT NULL)""")
+        }
+    },
+    object : Migration(9, 10) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("""CREATE TABLE journal_merge_captures(scope TEXT NOT NULL, copyId TEXT NOT NULL,
+                originalId TEXT NOT NULL, updatedAt INTEGER NOT NULL, deletedAt INTEGER, mutation TEXT,
+                editedAtMillis INTEGER, PRIMARY KEY(scope,copyId))""")
+        }
+    },
 )

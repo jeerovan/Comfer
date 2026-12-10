@@ -1,10 +1,8 @@
 package com.jeerovan.comfer
 
-import android.content.Intent
 import android.content.res.Resources
 import android.graphics.Bitmap
 import android.graphics.drawable.ColorDrawable
-import android.os.SystemClock
 import androidx.activity.compose.setContent
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.foundation.background
@@ -49,43 +47,25 @@ class AppDrawerLocaleSourceTest {
             guide.onActivity { previous = AppCompatDelegate.getApplicationLocales().toLanguageTags() }
         }
         try {
-            changeLanguage("")
+            changeTestLanguage("")
             val inherited = capture(systemTag, "system-$systemLanguage")
-            changeLanguage(systemTag)
+            changeTestLanguage(systemTag)
             val explicit = capture(systemTag, "app-$systemLanguage-on-$systemLanguage")
             assertEquals("Selecting the system language inside the app must preserve geometry", inherited, explicit)
 
             val opposite = if (systemLanguage == "ar") "en" else "ar"
-            changeLanguage(opposite)
+            changeTestLanguage(opposite)
             val switched = capture(opposite, "app-$opposite-on-$systemLanguage")
             assertEquals("Language direction must not move the physical drawer path", inherited, switched)
 
-            changeLanguage("")
+            changeTestLanguage("")
             assertEquals("Returning to system language", inherited,
                 capture(systemTag, "system-$systemLanguage-restored"))
         } finally {
-            changeLanguage(previous)
+            changeTestLanguage(previous)
         }
     }
 
-    private fun changeLanguage(tag: String) {
-        // Exercise the same trampoline used by the language picker in Settings.
-        instrumentation.targetContext.startActivity(
-            Intent(instrumentation.targetContext, LanguageUpdateActivity::class.java)
-                .putExtra(LanguageUpdateActivity.EXTRA_LOCALE_TAG, tag)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        )
-        val deadline = SystemClock.uptimeMillis() + 10000
-        do {
-            var current = ""
-            instrumentation.runOnMainSync {
-                current = AppCompatDelegate.getApplicationLocales().toLanguageTags()
-            }
-            if (current == tag) return
-            SystemClock.sleep(50)
-        } while (SystemClock.uptimeMillis() < deadline)
-        fail("LanguageUpdateActivity did not apply '$tag'")
-    }
 
     private fun capture(tag: String, name: String): List<List<Float>> {
         val expectedLanguage = Locale.forLanguageTag(tag).language

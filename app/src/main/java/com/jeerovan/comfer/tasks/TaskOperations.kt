@@ -6,15 +6,22 @@ import java.time.LocalDate
 internal fun TaskSnapshot.saveTask(item: TaskItem, repeat: TaskRepeat? = null, future: Boolean = false): TaskSnapshot {
     val old = tasks.find { it.id == item.id }
     require(old == null || item.version == old.version) { "Task changed; reopen it before saving" }
+    if (future && repeat == null && old?.seriesId != null && old.completedAt != null && item.day == old.day) {
+        val stopped = deleteTask(old.id, future = true)
+        return if (item == old) stopped else stopped.saveTask(item.copy(completedAt = old.completedAt))
+    }
     var updated = copy(tasks = tasks.map { if (it.parentId == item.id) it.copy(listId = item.listId, version = it.version + 1) else it })
     var removed = setOf(item.id)
     if (future && old?.seriesId != null) {
-        removed = updated.tasks.filter { it.seriesId == old.seriesId && it.occurrence >= old.occurrence }.map { it.id }.toSet()
+        removed = updated.tasks.filter { it.seriesId == old.seriesId && it.occurrence >= old.occurrence && it.completedAt == null }.map { it.id }.toSet()
         updated = updated.copy(series = updated.series.map {
             if (it.id == old.seriesId) it.copy(stopped = true) else it
         })
     }
-    val saved = item.copy(title = item.title.trim(), updatedAt = System.currentTimeMillis(), version = (old?.version ?: 0) + 1,
+    // A completed occurrence remains history when its future schedule changes.
+    val replacingCompleted = future && old?.seriesId != null && old.completedAt != null
+    val replacement = if (replacingCompleted) item.copy(id = taskId(), completedAt = null, createdAt = System.currentTimeMillis()) else item
+    val saved = replacement.copy(title = item.title.trim(), updatedAt = System.currentTimeMillis(), version = (old?.version ?: 0) + 1,
         notifiedAt = if (old?.day == item.day && old?.minute == item.minute && old?.reminder == item.reminder) item.notifiedAt else null,
         snoozedUntil = if (old?.day == item.day && old?.minute == item.minute) item.snoozedUntil else null)
     if (repeat != null) {
@@ -43,7 +50,15 @@ internal fun TaskSnapshot.completeTask(id: String, complete: Boolean, includeChi
 
 internal fun TaskSnapshot.deleteTask(id: String, future: Boolean = false): TaskSnapshot {
     val task = tasks.find { it.id == id } ?: return this
-    val removed = tasks.filter { it.id == id || it.parentId == id || future && task.seriesId != null && it.seriesId == task.seriesId && it.occurrence >= task.occurrence }.map { it.id }.toSet()
+    val definition = if (future && task.seriesId != null) series.single { it.id == task.seriesId } else null
+    val removed = if(definition==null) tasks.filter { it.id==id || it.parentId==id } else {
+        val template=taskJson.decodeFromString<TaskItem>(definition.template)
+        val rule=taskJson.decodeFromString<TaskRepeat>(definition.rule)
+        val anchor=LocalDate.ofEpochDay(requireNotNull(template.day))
+        val boundary=task.day ?: requireNotNull(occurrenceDay(anchor,rule,task.occurrence)).toEpochDay()
+        tasks.filter { item -> item.seriesId==definition.id && item.completedAt==null &&
+            (occurrenceDay(anchor,rule,item.occurrence)?.toEpochDay() ?: item.day ?: Long.MIN_VALUE)>=boundary }
+    }.map { it.id }.toSet()
     val nextSeries = if (future && task.seriesId != null) series.map {
         if (it.id == task.seriesId) it.copy(stopped = true) else it
     } else series
@@ -66,11 +81,20 @@ internal fun TaskSnapshot.moveList(source: String, destination: String?, delete:
 }
 
 /** Persist missed occurrences plus one future occurrence, so history and series remain independent. */
-internal fun TaskSnapshot.materialize(today: LocalDate = LocalDate.now()): TaskSnapshot {
-    val rows = tasks.toMutableList()
+internal fun TaskSnapshot.materialize(today: LocalDate = LocalDate.now(), onlySeries: Set<String>? = null): TaskSnapshot {
+    val completedDays = tasks.mapNotNull { item ->
+        val series = item.seriesId
+        if (item.completedAt != null && series != null && item.day != null)
+            (seriesRoots[series] ?: series) to item.day else null
+    }.toHashSet()
+    val rows = tasks.filterNot { item ->
+        val series = item.seriesId
+        item.completedAt == null && series != null && item.day != null && (onlySeries == null || series in onlySeries) &&
+            ((seriesRoots[series] ?: series) to item.day) in completedDays
+    }.toMutableList()
     val ids = rows.mapTo(mutableSetOf()) { it.id }
     val changed = series.map { series ->
-        if (series.stopped) return@map series
+        if (series.stopped || (onlySeries != null && series.id !in onlySeries)) return@map series
         val template = taskJson.decodeFromString<TaskItem>(series.template)
         val rule = taskJson.decodeFromString<TaskRepeat>(series.rule)
         var index = series.nextIndex
@@ -79,10 +103,12 @@ internal fun TaskSnapshot.materialize(today: LocalDate = LocalDate.now()): TaskS
         while (index < Int.MAX_VALUE) {
             val day = occurrenceDay(LocalDate.ofEpochDay(template.day!!), rule, index) ?: break
             val id = "${series.id}:$index"
-            if (ids.add(id)) rows += template.copy(id = id, seriesId = series.id, occurrence = index,
+            val covered = ((seriesRoots[series.id] ?: series.id) to day.toEpochDay()) in completedDays
+            val added = !covered && ids.add(id)
+            if (added) rows += template.copy(id = id, seriesId = series.id, occurrence = index,
                 day = day.toEpochDay(), completedAt = null, snoozedUntil = null, notifiedAt = null, version = 1)
             index++
-            if (day.isAfter(today)) break
+            if (added && day.isAfter(today)) break
         }
         series.copy(nextIndex = index, stopped = occurrenceDay(LocalDate.ofEpochDay(template.day!!), rule, index) == null)
     }

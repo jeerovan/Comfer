@@ -316,6 +316,7 @@
     <string name="title_status_bar">Төлөвийн талбар</string>
     <string name="show_hide_status_bar">Төлөвийн талбарыг харуулах/нуух</string>
     <string name="more_from_jeerovan">Jeerovan-ийн бусад аппууд</string>
+    <string name="parcel_party_subtitle">Та тааварт дуртай юу?</string>
     <string name="fife_subtitle">Шифрлэгдсэн үүлэн хадгалалт</string>
     <string name="scroll_speed">Гүйлгэх хурд</string>
     <string name="title_glass_effect">Шилэн эффект</string>

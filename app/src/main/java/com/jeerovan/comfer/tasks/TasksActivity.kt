@@ -86,6 +86,9 @@ import com.jeerovan.comfer.notifications.reachableHeightDp
 import com.jeerovan.comfer.ui.theme.ComferTheme
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.merge
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.serialization.encodeToString
 import java.time.*
@@ -125,6 +128,20 @@ internal fun TasksScreen(onFinish: () -> Unit, shared: String? = null, initialTa
             while(true) { now = System.currentTimeMillis(); TaskReminders.request(context); delay(60000) }
         }
     }
+    if (com.jeerovan.comfer.BuildConfig.COMFER_TASK_SYNC) {
+        LaunchedEffect(lifecycle) {
+            val app=context.applicationContext
+            val enrollment=com.jeerovan.comfer.LauncherEnrollment(app,com.jeerovan.comfer.PlayBillingAccount(app))
+            lifecycle.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+                val foreground=flow { while(true) { emit(Unit);delay(120000) } }
+                merge(foreground,TaskStore.localChanges).conflate().collect {
+                    try { enrollment.syncEnrolledTasks() }
+                    catch (e:kotlinx.coroutines.CancellationException) { throw e }
+                    catch (_:Exception) { /* Local tasks and any frozen operation remain available for retry. */ }
+                }
+            }
+        }
+    }
     val state by TaskStore.state.collectAsState()
     var ready by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -146,6 +163,7 @@ internal fun TasksScreen(onFinish: () -> Unit, shared: String? = null, initialTa
     var deletingList by rememberSaveable { mutableStateOf(false) }
     var listOrder by rememberSaveable { mutableStateOf(listOf<String>()) }
     var draft by rememberSaveable { mutableStateOf<String?>(null) }
+    var draftEditMicros by rememberSaveable { mutableStateOf<Long?>(null) }
     var editingId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingFocusId by rememberSaveable { mutableStateOf<String?>(null) }
     var menuId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -157,7 +175,11 @@ internal fun TasksScreen(onFinish: () -> Unit, shared: String? = null, initialTa
     var revealDirection by rememberSaveable { mutableIntStateOf(0) }
     val savedViews = rememberSaveableStateHolder()
     var controlsHeight by remember { mutableIntStateOf(0) }
-    LaunchedEffect(undo) { val token = undo; if(token != null) { delay(5000); if(undo === token) undo = null } }
+    DisposableEffect(undo) {
+        val token=undo
+        onDispose { TaskStore.releaseUndo(token) }
+    }
+    LaunchedEffect(undo) { val token = undo; if(token != null) { delay(5000); if(undo === token) { undo = null; TaskStore.onUndoExpired() } } }
     var undoHeight by remember { mutableIntStateOf(0) }
     val snackbar = remember { SnackbarHostState() }
     var finishedGuides by remember { mutableStateOf(emptySet<TaskGuide>()) }
@@ -186,16 +208,18 @@ internal fun TasksScreen(onFinish: () -> Unit, shared: String? = null, initialTa
         }
     }
     val selected = state.lists.find { it.id == state.preferences.selectedList } ?: state.lists.first()
-    fun edit(item: TaskItem) { editingId = item.id; pendingFocusId = item.id; draft = taskJson.encodeToString(item); route = "edit" }
+    fun edit(item: TaskItem) { draftEditMicros = null; editingId = item.id; pendingFocusId = item.id; draft = taskJson.encodeToString(item); route = "edit" }
     fun add() = edit(TaskItem(listId = selected.id, title = "", starred = view == "starred", position = state.tasks.maxOfOrNull { it.position }?.plus(1) ?: 0))
-    fun mutate(nextRoute: String? = null, success: (() -> Unit)? = null, deletion: Boolean = false, transform: (TaskSnapshot) -> TaskSnapshot) {
+    fun mutate(nextRoute: String? = null, success: (() -> Unit)? = null, deletion: Boolean = false, draggedTask: String? = null, authored: Long = taskAuthoredMicros(), futureFrom: String? = null, transform: (TaskSnapshot) -> TaskSnapshot) {
         if (busy) return
+        val drag = draggedTask?.let { TaskDrag.atDrop(it) }
         busy = true
         scope.launch {
             try {
-                val result = TaskStore.change(context, transform)
+                val result = TaskStore.change(context, drag, authored, futureFrom, holdStop=deletion && futureFrom!=null, undoOwner=scope.coroutineContext[kotlinx.coroutines.Job], transform=transform)
                 val newlyCompleted = result.after.tasks.filter { next -> next.completedAt != null && result.before.tasks.any { old -> old.id == next.id && old.completedAt == null } }.map { it.id }.toSet()
                 completingIds = completingIds + newlyCompleted
+                if(result.pendingStop!=null) undo=result
                 if(result.before.tasks != result.after.tasks || result.before.lists != result.after.lists || result.before.series != result.after.series) {
                     if(deletion && (result.before.tasks.any { old -> result.after.tasks.none { it.id == old.id } } || result.before.lists.any { old -> result.after.lists.none { it.id == old.id } })) undo = result
                     haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
@@ -220,7 +244,7 @@ internal fun TasksScreen(onFinish: () -> Unit, shared: String? = null, initialTa
     LaunchedEffect(Unit) {
         try {
             TaskStore.initialize(context)
-            TaskStore.change(context) { it.materialize() }
+            TaskStore.change(context, null, authored = null) { it.materialize() }
             ready = true
             if (draft == null && shared != null) { edit(TaskItem(listId = TaskStore.state.value.preferences.selectedList, title = shared.lineSequence().firstOrNull().orEmpty().take(2000), notes = shared)) }
             else if (draft == null && initialTask != null) TaskStore.state.value.tasks.find { it.id == initialTask }?.let {
@@ -280,7 +304,14 @@ internal fun TasksScreen(onFinish: () -> Unit, shared: String? = null, initialTa
             if (!ready) { Text(stringResource(R.string.tasks_loading), Modifier.padding(24.dp)); return@Column }
             if (route == "edit" && draft != null) {
                 key(editingId) {
-                    TaskEditor(taskJson.decodeFromString(draft!!), state, busy, onCancel = { confirmation = "discard" }, onClose = { draft = null; route = "browse" }, onDraft = { draft = taskJson.encodeToString(it) }, onSave = { item, repeat, future -> mutate("browse", success = { draft = null }) { it.saveTask(item, repeat, future) } })
+                    TaskEditor(taskJson.decodeFromString(draft!!), state, busy, onCancel = { confirmation = "discard" }, onClose = { draft = null; route = "browse" }, onDraft = {
+                        val changed = taskJson.encodeToString(it)
+                        if (draft != changed) draftEditMicros = taskAuthoredMicros()
+                        draft = changed
+                    }, onSave = { item, repeat, future ->
+                        val authored = if (repeat != null || future) taskAuthoredMicros() else draftEditMicros ?: taskAuthoredMicros()
+                        mutate("browse", success = { draft = null }, authored = authored, futureFrom = item.id.takeIf { future && item.seriesId != null }) { it.saveTask(item, repeat, future) }
+                    })
                 }
             } else if (route == "browse") {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -326,7 +357,7 @@ internal fun TasksScreen(onFinish: () -> Unit, shared: String? = null, initialTa
                                     val density = LocalDensity.current
                                     TasksReorderList(displayed, state.preferences.sort == "manual", cardScroll,
                                         Modifier.fillMaxWidth().heightIn(max = cardMaxHeight).testTag("tasks-incomplete-list"),
-                                        "tasks-drop-target", onDrop = { id, target -> mutate { reorderTaskTo(it, id, target) } }, onDragging = { dragging = it; if(it) finishGuide(TaskGuide.REORDER) }) { item ->
+                                        "tasks-drop-target", onDrop = { id, target -> mutate(draggedTask = id) { reorderTaskTo(it, id, target) } }, onDragging = { dragging = it; if(it) finishGuide(TaskGuide.REORDER) }) { item ->
                                         if(state.preferences.sort == "date" && item.day == null && displayed.firstOrNull { it.day == null }?.id == item.id) Text(stringResource(R.string.tasks_no_date), Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.titleSmall)
                                         TaskRow(item, state, modifier = Modifier, rowShape = androidx.compose.foundation.shape.RoundedCornerShape(0.dp), completing = item.id in completingIds, onCompletedAnimation = { completingIds = completingIds - item.id }, reveal = if(revealedId == item.id) revealDirection else 0, onReveal = { revealedId = item.id; revealDirection = it }, expanded = item.id in expanded, onExpand = { expanded = if(item.id in expanded) expanded - item.id else expanded + item.id }, onOpen = { edit(item) }, onComplete = { revealedId = null; complete(item) }, onStar = { mutate { s -> s.copy(tasks = s.tasks.map { if (it.id == item.id) it.copy(starred = !it.starred, version = it.version + 1) else it }) } }, onMenu = { menuId = item.id }, onMove = { moveTaskId = item.id; sheet = "move" }, onDelete = { finishGuide(TaskGuide.SWIPE); delete(item) }, restoreFocus = pendingFocusId == item.id, onFocusRestored = { pendingFocusId = null })
                                     }
@@ -356,7 +387,7 @@ internal fun TasksScreen(onFinish: () -> Unit, shared: String? = null, initialTa
                                     val cardScroll = rememberLazyListState()
                                     TasksReorderList(done, state.preferences.sort == "manual", cardScroll,
                                         Modifier.fillMaxWidth().heightIn(max = 480.dp).testTag("tasks-completed-list"),
-                                        "tasks-completed-drop-target", onDrop = { id, target -> mutate { reorderTaskTo(it, id, target) } },
+                                        "tasks-completed-drop-target", onDrop = { id, target -> mutate(draggedTask = id) { reorderTaskTo(it, id, target) } },
                                         footer = { if(done.isNotEmpty()) TextButton(onClick = { confirmation = "clear" }) { Text(stringResource(R.string.tasks_clear_completed)) } }) { item ->
                                         TaskRow(item, state, Modifier, 0, {}, item.id in expanded, { expanded = if(item.id in expanded) expanded - item.id else expanded + item.id }, { edit(item) }, { complete(item) }, {}, { menuId = item.id }, onMove = { moveTaskId = item.id; sheet = "move" }, onDelete = { finishGuide(TaskGuide.SWIPE); delete(item) }, rowShape = androidx.compose.foundation.shape.RoundedCornerShape(0.dp))
                                     }
@@ -368,7 +399,7 @@ internal fun TasksScreen(onFinish: () -> Unit, shared: String? = null, initialTa
                     }
                 }
                 if (undo != null) Row(Modifier.fillMaxWidth().onSizeChanged { undoHeight = it.height }.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(stringResource(R.string.tasks_deleted), Modifier.weight(1f))
+                    Text(stringResource(if(undo?.pendingStop!=null) R.string.tasks_stopped_repeating else R.string.tasks_deleted), Modifier.weight(1f))
                     TextButton(enabled = !busy, onClick = {
                         val token = undo ?: return@TextButton
                         busy = true
@@ -547,8 +578,8 @@ internal fun TasksScreen(onFinish: () -> Unit, shared: String? = null, initialTa
             Action(if (menu.completedAt == null) R.string.tasks_complete else R.string.tasks_reopen) { complete(menu) }
             Action(if (menu.starred) R.string.tasks_unstar else R.string.tasks_star) { mutate { s -> s.copy(tasks = s.tasks.map { if (it.id == menu.id) it.copy(starred = !it.starred, version = it.version + 1) else it }) } }
             if(state.preferences.sort == "manual") {
-                Action(R.string.tasks_up) { mutate { reorderTask(it, menu.id, -1) } }
-                Action(R.string.tasks_down) { mutate { reorderTask(it, menu.id, 1) } }
+                Action(R.string.tasks_up) { mutate(draggedTask = menu.id) { reorderTask(it, menu.id, -1) } }
+                Action(R.string.tasks_down) { mutate(draggedTask = menu.id) { reorderTask(it, menu.id, 1) } }
             } else Action(R.string.tasks_switch_manual) { mutate { it.copy(preferences = it.preferences.copy(sort = "manual")) } }
             if(menu.completedAt == null && menu.day != null) listOf(10, 30, 60, 1440).forEach { minutes ->
                 TextButton(onClick = { mutate { applyReminderAction(it, menu.id, menu.version, "SNOOZE", minutes, System.currentTimeMillis()) } }) { Text(stringResource(R.string.tasks_snooze) + " · " + stringResource(R.string.tasks_snooze_minutes, minutes)) }
@@ -577,7 +608,7 @@ internal fun TasksScreen(onFinish: () -> Unit, shared: String? = null, initialTa
                 "clear" -> mutate(deletion = true) { s -> val ids = visible.filter { it.completedAt != null && s.tasks.none { child -> child.parentId == it.id && child.completedAt == null } }.map { it.id }.toSet(); s.copy(tasks = s.tasks.filterNot { it.id in ids || it.parentId in ids }) }
             } }) { Text(stringResource(when(kind) { "deleteScope" -> R.string.tasks_this; "discard" -> R.string.tasks_discard_action; "complete" -> R.string.tasks_complete; "delete", "deleteList", "clear" -> R.string.tasks_delete; else -> R.string.tasks_save })) }
         }, dismissButton = {
-            Row { if (kind == "deleteScope") TextButton(onClick = { menu?.let { mutate(deletion = true) { s -> s.deleteTask(it.id, true) } } }) { Text(stringResource(R.string.tasks_future)) }
+            Row { if (kind == "deleteScope") TextButton(onClick = { menu?.let { mutate(deletion = true, futureFrom = it.id.takeIf { _ -> it.seriesId != null }) { s -> s.deleteTask(it.id, true) } } }) { Text(stringResource(R.string.tasks_future)) }
                 TextButton(onClick = { confirmation = null }) { Text(stringResource(R.string.tasks_cancel)) } }
         })
     }

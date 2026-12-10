@@ -1,0 +1,35 @@
+<resources>
+    <string name="enrollment_setup">Set up encrypted sync</string>
+    <string name="enrollment_explain">Write down the 24 recovery words in order and keep them somewhere private. You will need them to link another device.</string>
+    <string name="enrollment_show">Show my recovery phrase</string>
+    <string name="enrollment_written">I saved my recovery phrase</string>
+    <string name="enrollment_confirm">Enter the words you saved to confirm your recovery phrase.</string>
+    <string name="enrollment_recover">Enter the 24 words from the device where you set up encrypted sync.</string>
+    <string name="enrollment_words">Recovery words</string>
+    <string name="enrollment_wrong">Check the words and their order against your saved phrase.</string>
+    <string name="enrollment_link">Unlock and continue</string>
+    <string name="enrollment_linked">Device linked. Your local entries are still on this device.</string>
+    <string name="enrollment_retry">Setup could not finish. Check the connection and your sync subscription, then retry.</string>
+    <string name="enrollment_keep">Keep a private copy of these 24 words. Anyone with them may be able to open your records.</string>
+    <string name="enrollment_save">Save</string>
+    <string name="enrollment_share">Share</string>
+    <string name="enrollment_cancelled">Cancelled. You can try again.</string>
+    <string name="enrollment_saved">Recovery phrase saved.</string>
+    <string name="enrollment_copied">Copied. Paste your words somewhere private.</string>
+    <string name="enrollment_delivery_failed">Could not confirm delivery. Check your private copy before continuing.</string>
+    <string name="billing_have_code">I already have a code</string>
+    <string name="billing_change_email">Use another email</string>
+    <string name="enrollment_active">Your subscription is active. Add this device to your account.</string>
+    <string name="enrollment_requires_plan">An active subscription is required to add this device. Return to Cloud sync to subscribe or restore a purchase.</string>
+    <string name="enrollment_add">Add this device</string>
+    <string name="enrollment_renew">Sync is paused. Renew or restore your subscription to resume syncing on this device.</string>
+    <string name="enrollment_reported_lost">This installation was reported lost or stolen. Cloud sync is locked.</string>
+    <string name="enrollment_protection_pending">Finish protecting the account on a trusted device before adding this installation.</string>
+    <string name="notes_merge_verified">First Notes sync verified.</string>
+    <string name="notes_merge_pending">Your notes are saved. Cloud verification will retry.</string>
+    <string name="notes_merge_changed">Your notes are saved. Sync will retry when your changes are ready.</string>
+    <string name="notes_merge_unsupported">This workspace includes content this version cannot merge. Your notes are preserved.</string>
+    <string name="notes_merge_locked">Protected Notes need a separate merge. Your notes are preserved.</string>
+    <string name="notes_sync_update_required">Your edits are saved on this device. Update Comfer to upload them.</string>
+    <string name="notes_merge_retry">Couldn’t finish Notes sync. Your local notes are saved. Try again.</string>
+</resources>

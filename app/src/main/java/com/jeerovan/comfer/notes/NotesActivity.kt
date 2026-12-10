@@ -5,6 +5,9 @@ import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.view.WindowManager
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -68,7 +71,27 @@ class NotesActivity : AppCompatActivity() {
     // Wait until Activity/Fragment lifecycle dispatch has reached RESUMED before checking it.
     override fun onPostResume(){super.onPostResume();if(!authenticating)resumeNotes()}
     override fun onPause(){if(!authenticating && model.ready)model.retry();super.onPause()}
-    override fun onStop(){com.jeerovan.comfer.ProtectionSession.leave(this);if(!authenticating){model.background();blocked=true};super.onStop()}
+    private val networks by lazy { getSystemService(ConnectivityManager::class.java) }
+    private var validatedNetwork: Network? = null
+    private val connectivity = object : ConnectivityManager.NetworkCallback() {
+        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+            val valid = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            runOnUiThread {
+                if (valid && validatedNetwork != network && !blocked) model.requestNoteSync()
+                if (valid) validatedNetwork = network else if (validatedNetwork == network) validatedNetwork = null
+            }
+        }
+        override fun onLost(network: Network) {
+            runOnUiThread { if (validatedNetwork == network) validatedNetwork = null }
+        }
+    }
+    override fun onStart() {
+        super.onStart()
+        val active = networks.activeNetwork
+        validatedNetwork = active?.takeIf { networks.getNetworkCapabilities(it)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)==true }
+        networks.registerDefaultNetworkCallback(connectivity)
+    }
+    override fun onStop(){networks.unregisterNetworkCallback(connectivity);com.jeerovan.comfer.ProtectionSession.leave(this);if(!authenticating){model.background();blocked=true};super.onStop()}
     override fun onSaveInstanceState(outState:Bundle){outState.putBoolean("shareConsumed",shareConsumed);super.onSaveInstanceState(outState)}
     override fun onNewIntent(intent:Intent){super.onNewIntent(intent);setIntent(intent);shareConsumed=false;resumeNotes()}
     companion object {

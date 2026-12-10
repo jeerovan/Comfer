@@ -180,7 +180,7 @@ class WidgetMeasurementRecoveryTest {
                 }
                 assertEquals(placement, runBlocking { ComferRepository.getWidgetPlacement(context, slot)!!.widgetsJson })
                 assertNotNull(manager.appWidgetManager.getAppWidgetInfo(id))
-                compose.onNodeWithContentDescription("Workspace").performClick()
+                compose.onNodeWithContentDescription(context.getString(R.string.home_workspace)).performClick()
                 compose.onNodeWithTag("workspace-module-search").assertIsDisplayed()
                 Espresso.pressBack()
 

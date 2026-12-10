@@ -1,8 +1,6 @@
 package com.jeerovan.comfer
 
-import android.content.Intent
 import android.content.res.Resources
-import android.os.SystemClock
 import androidx.activity.compose.setContent
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.foundation.layout.Box
@@ -44,17 +42,17 @@ class HomeCenterLocaleSourceTest {
             scenario.onActivity { previous = AppCompatDelegate.getApplicationLocales().toLanguageTags() }
         }
         try {
-            changeLanguage("")
+            changeTestLanguage("")
             val inherited = listOf(true, false).map { capture(it, systemTag) }
-            changeLanguage(systemTag)
+            changeTestLanguage(systemTag)
             assertEquals(inherited, listOf(true, false).map { capture(it, systemTag) })
             val opposite = if (language == "ar") "en" else "ar"
-            changeLanguage(opposite)
+            changeTestLanguage(opposite)
             assertEquals(inherited, listOf(true, false).map { capture(it, opposite) })
-            changeLanguage("")
+            changeTestLanguage("")
             assertEquals(inherited, listOf(true, false).map { capture(it, systemTag) })
         } finally {
-            changeLanguage(previous)
+            changeTestLanguage(previous)
         }
     }
 
@@ -111,19 +109,5 @@ class HomeCenterLocaleSourceTest {
         return bounds
     }
 
-    private fun changeLanguage(tag: String) {
-        instrumentation.targetContext.startActivity(
-            Intent(instrumentation.targetContext, LanguageUpdateActivity::class.java)
-                .putExtra(LanguageUpdateActivity.EXTRA_LOCALE_TAG, tag)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        )
-        val deadline = SystemClock.uptimeMillis() + 10000
-        do {
-            var current = ""
-            instrumentation.runOnMainSync { current = AppCompatDelegate.getApplicationLocales().toLanguageTags() }
-            if (current == tag) return
-            SystemClock.sleep(50)
-        } while (SystemClock.uptimeMillis() < deadline)
-        fail("Language picker did not apply '$tag'")
-    }
+
 }

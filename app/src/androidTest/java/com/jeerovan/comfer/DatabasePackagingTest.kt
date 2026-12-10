@@ -17,8 +17,8 @@ class DatabasePackagingTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val factories: List<Pair<Int, () -> RoomDatabase>> = listOf(
             1 to { Room.inMemoryDatabaseBuilder(context, ComferDatabase::class.java).build() },
-            2 to { Room.inMemoryDatabaseBuilder(context, NotesDatabase::class.java).build() },
-            4 to { Room.inMemoryDatabaseBuilder(context, TaskDatabase::class.java).build() },
+            12 to { Room.inMemoryDatabaseBuilder(context, NotesDatabase::class.java).build() },
+            9 to { Room.inMemoryDatabaseBuilder(context, TaskDatabase::class.java).build() },
             5 to { Room.inMemoryDatabaseBuilder(context, JournalDatabase::class.java).build() },
         )
         for ((version, create) in factories) {

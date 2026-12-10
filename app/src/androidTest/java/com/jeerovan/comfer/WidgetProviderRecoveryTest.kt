@@ -136,7 +136,7 @@ class WidgetProviderRecoveryTest {
                     }
                     compose.onAllNodesWithText(label)[0].assertIsDisplayed()
                     compose.onNodeWithContentDescription(context.getString(R.string.close)).performClick()
-                    compose.onNodeWithContentDescription("Workspace").performClick()
+                    compose.onNodeWithContentDescription(context.getString(R.string.home_workspace)).performClick()
                     compose.onNodeWithTag("workspace-module-search").assertIsDisplayed()
                     Espresso.pressBack()
                 }

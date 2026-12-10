@@ -3,9 +3,11 @@ package com.jeerovan.comfer
 import android.app.Activity
 import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
+import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -30,12 +32,14 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.jeerovan.comfer.ui.rememberThumbReach
+import com.jeerovan.comfer.utils.CommonUtil.openUrl
 
 internal enum class SettingsPage(@StringRes val title: Int, val icon: ImageVector) {
     WALLPAPERS(R.string.title_wallpapers, Icons.Default.Wallpaper),
@@ -47,6 +51,19 @@ internal enum class SettingsPage(@StringRes val title: Int, val icon: ImageVecto
     BACKUP(R.string.title_backup, Icons.Default.Backup),
     SUPPORT(R.string.title_support, Icons.Default.HelpOutline),
 }
+
+private data class FeaturedApp(
+    val title: String,
+    @StringRes val subtitle: Int,
+    @DrawableRes val icon: Int,
+    val packageName: String,
+)
+
+private val featuredApps = listOf(
+    FeaturedApp("Parcel Party", R.string.parcel_party_subtitle, R.drawable.parcel_party, "one.jeero.parcelpop"),
+    FeaturedApp("FiFe", R.string.fife_subtitle, R.drawable.fife_logo, "com.jeerovan.fife"),
+    FeaturedApp("TechNews24", R.string.technews_subtitle, R.drawable.technews24, "app.technews24"),
+)
 
 /** Owns only navigation. Settings actions/result launchers remain alive above destinations. */
 @Composable
@@ -91,6 +108,11 @@ internal fun SettingsNavigation(
                                 selected = destination
                             }
                         }
+                        item(key = "cloud-sync") {
+                            SettingsCategoryRow(R.string.billing_title, Icons.Default.Cloud, "cloud-sync") {
+                                context.startActivity(android.content.Intent(context, PlayBillingActivity::class.java))
+                            }
+                        }
                         item(key = "language") {
                             SettingsCategoryRow(R.string.title_app_language, Icons.Default.Translate, "language", onLanguage)
                         }
@@ -98,6 +120,22 @@ internal fun SettingsNavigation(
                             SettingsCategoryRow(destination.title, destination.icon, destination.name) {
                                 selected = destination
                             }
+                        }
+                        // Root items are laid out bottom-first. Keep the heading above the listings.
+                        items(featuredApps.asReversed(), key = { it.packageName }) { app ->
+                            ListItem(
+                                headlineContent = { Text(app.title) },
+                                supportingContent = { Text(stringResource(app.subtitle)) },
+                                leadingContent = { Image(painterResource(app.icon), null, Modifier.size(48.dp)) },
+                                trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) },
+                                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    openUrl("https://play.google.com/store/apps/details?id=${app.packageName}", context)
+                                },
+                            )
+                        }
+                        item(key = "more-from-jeerovan") {
+                            SectionHeader(stringResource(R.string.more_from_jeerovan))
                         }
                     } else {
                         content(page)

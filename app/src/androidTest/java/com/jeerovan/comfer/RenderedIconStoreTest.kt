@@ -8,6 +8,8 @@ import android.os.SystemClock
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -53,6 +55,58 @@ class RenderedIconStoreTest {
             RenderedIconCache.remove(context, setOf(pkg), personal.profile)
             read(work, Color.RED, false)
         } finally {
+            RenderedIconCache.remove(context, setOf(pkg), null)
+        }
+    }
+
+    @Test fun matchingArtworkReusesOnlyTheLabelForItsCurrentResourceScope() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        check(context.packageName.endsWith(".notificationtest"))
+        val pkg = "comfer.test.label.scope"
+        val key = RenderedIconKey(pkg, 0, "asset")
+        suspend fun label(scope: String?, read: () -> String) =
+            RenderedIconCache.resolveLabel(context, key, scope, RenderedIconCache.revision, null) { read() }
+        try {
+            RenderedIconCache.obtain(context, key, 32) { Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888) }
+            assertEquals("Clock", label("en") { "Clock" })
+            RenderedIconCache.releaseMemory()
+            assertEquals("Clock", label("en") { error("Unexpected package resource read") })
+            assertEquals("Horloge", label("fr") { "Horloge" })
+            assertEquals("Current profile label", label(null) { "Current profile label" })
+            assertEquals("Long label".repeat(130), label("large") { "Long label".repeat(130) })
+            assertEquals("Fresh", label("large") { "Fresh" })
+        } finally {
+            RenderedIconCache.remove(context, setOf(pkg), null)
+        }
+    }
+
+    @Test fun packageInvalidationPreventsAnOlderLabelReadFromRepopulatingTheRow() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        check(context.packageName.endsWith(".notificationtest"))
+        val pkg = "comfer.test.label.invalidation"
+        val key = RenderedIconKey(pkg, 0, "asset")
+        val started = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        suspend fun prepare() {
+            RenderedIconCache.obtain(context, key, 32) { Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888) }
+        }
+        try {
+            prepare()
+            val older = async {
+                RenderedIconCache.resolveLabel(context, key, "en", RenderedIconCache.revision, null) {
+                    started.complete(Unit)
+                    resume.await()
+                    "Old"
+                }
+            }
+            started.await()
+            RenderedIconCache.remove(context, setOf(pkg), null)
+            prepare()
+            resume.complete(Unit)
+            older.await()
+            assertEquals("Renamed", RenderedIconCache.resolveLabel(context, key, "en", RenderedIconCache.revision, null) { "Renamed" })
+        } finally {
+            resume.complete(Unit)
             RenderedIconCache.remove(context, setOf(pkg), null)
         }
     }

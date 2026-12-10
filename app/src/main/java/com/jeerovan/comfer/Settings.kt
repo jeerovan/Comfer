@@ -161,7 +161,6 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.vectorResource
-import androidx.compose.ui.text.style.TextOverflow
 
 data class IconPackInfo(
     val name: String,
@@ -1182,33 +1181,6 @@ fun SettingsScreen(settingsViewModel: SettingsViewModel, onRefreshIcons: () -> U
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent)
                     )
                 }
-                item { SectionHeader(stringResource(R.string.more_from_jeerovan)) }
-                item {
-                    PromoAppSection(
-                        title = "FiFe",
-                        subtitle = stringResource(R.string.fife_subtitle),
-                        logoPainter = painterResource(R.drawable.fife_logo),
-                        onClick = {
-                            openUrl(
-                                "https://play.google.com/store/apps/details?id=com.jeerovan.fife",
-                                context,
-                            )
-                        }
-                    )
-                }
-                item {
-                    PromoAppSection(
-                        title = "TechNews24",
-                        subtitle = "AI & Tech News",
-                        logoPainter = painterResource(R.drawable.technews24),
-                        onClick = {
-                            openUrl(
-                                "https://play.google.com/store/apps/details?id=app.technews24",
-                                context,
-                            )
-                        }
-                    )
-                }
             }
         }
     }
@@ -2050,50 +2022,6 @@ private fun SocialIconButton(
             modifier = Modifier.size(35.dp).then(iconModifier),
         )
     }
-}
-
-@Composable
-fun PromoAppSection(
-    title: String,
-    subtitle: String,
-    logoPainter: Painter,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-
-        Row(
-            modifier = modifier.padding(16.dp).clickable(onClick = onClick),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Image(
-                painter = logoPainter,
-                contentDescription = title,
-                modifier = Modifier.size(48.dp)
-            )
-            Spacer(Modifier.width(16.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Icon(
-                Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = stringResource(R.string.go_to_page),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-
 }
 
 @Composable

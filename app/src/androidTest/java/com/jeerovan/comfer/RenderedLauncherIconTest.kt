@@ -36,6 +36,32 @@ class RenderedLauncherIconTest {
         }
     }
 
+    @Test fun publishedLauncherLabelsMatchTheCurrentActivityInItsProfile() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        check(context.packageName.endsWith(".notificationtest"))
+        val launcher = context.getSystemService(android.content.pm.LauncherApps::class.java)
+        val users = context.getSystemService(android.os.UserManager::class.java)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var model: AppInfoViewModel
+            scenario.onActivity { model = ViewModelProvider(it)[AppInfoViewModel::class.java] }
+            val deadline = SystemClock.elapsedRealtime() + 60_000
+            while (model.uiState.value.primaryApps.isEmpty() || PerformanceTrace.appRefreshStats().active != 0) {
+                assertTrue("Home did not publish its inventory", SystemClock.elapsedRealtime() < deadline)
+                SystemClock.sleep(50)
+            }
+            val state = model.uiState.value
+            val apps = (state.quickApps + state.primaryApps + state.restApps + state.folderApps.values.flatten())
+                .filter { it.componentName != null }.distinctBy { it.componentName to it.user }
+            val expected = users.userProfiles.flatMap { launcher.getActivityList(null, it) }
+                .associateBy { it.componentName to it.user }
+            assertTrue(apps.isNotEmpty())
+            for (app in apps) {
+                val activity = expected.getValue(app.componentName to app.user)
+                assertEquals(activity.label.toString().trim(), app.label)
+            }
+        }
+    }
+
     @Test fun renderingPreservesLayerColorsAndScaleWithoutMutatingBounds() {
         val bg = android.graphics.drawable.ColorDrawable(android.graphics.Color.BLUE)
         val fg = android.graphics.drawable.ColorDrawable(android.graphics.Color.RED)

@@ -21,16 +21,22 @@ class NotesEditorTest {
     private lateinit var previous:NotesLocalSnapshot
     private var activity:ActivityScenario<NotesActivity>?=null
     @Before fun before()=runBlocking {
-        check(context.packageName.endsWith(".notificationtest"));NotesSession.lock()
+        check(context.packageName.endsWith(".notificationtest"))
+        check(!File(context.noBackupFilesDir, "comfer-billing.session").exists()) { "Editor fixtures require a local-only QA installation" }
+        NotesSession.lock()
         previous=NotesBackup.local(context)
         NotesStore(NotesDatabase.get(context)).replace(NotesSnapshot(notes=listOf(Note(id="editor",content=NoteContent("Title","Alpha beta")))))
     }
-    @After fun after()=runBlocking {activity?.close();NotesSession.lock();NotesBackup.restoreLocal(context,previous);Unit}
-    private fun launch() {
+    @After fun after()=runBlocking {
+        activity?.close()
+        if (::previous.isInitialized) { NotesSession.lock(); NotesBackup.restoreLocal(context,previous) }
+        Unit
+    }
+    private fun launch(timeout: Long = 10000) {
         activity=ActivityScenario.launch(NotesActivity::class.java)
-        compose.waitUntil(10000){compose.onAllNodesWithTag("note-editor").fetchSemanticsNodes().isNotEmpty()}
+        compose.waitUntil(timeout){compose.onAllNodesWithTag("note-editor").fetchSemanticsNodes().isNotEmpty()}
         compose.onNodeWithTag("note-editor").performClick()
-        compose.waitUntil(10000){compose.onAllNodesWithTag("notes-editor").fetchSemanticsNodes().isNotEmpty()}
+        compose.waitUntil(timeout){compose.onAllNodesWithTag("notes-editor").fetchSemanticsNodes().isNotEmpty()}
     }
     private fun saved()=runBlocking{NotesBackup.snapshot(context).notes.single{it.id=="editor"}.content}
     private fun select(start:Int,end:Int)=compose.onNodeWithTag("notes-editor").performSemanticsAction(SemanticsActions.SetSelection){it(start,end,false)}
@@ -62,6 +68,105 @@ class NotesEditorTest {
         }
         compose.onNodeWithTag("note-editor").assertIsDisplayed()
     }
+    @Test fun maximumTextOpensAcceptsAnEditAndReopens() {
+        val store=NotesStore(NotesDatabase.get(context))
+        val chunk="A".repeat(127)+"\n"
+        val original=chunk.repeat(65536)
+        check(original.length==8*1024*1024)
+        runBlocking { store.replace(NotesSnapshot(notes=listOf(Note(id="editor",content=NoteContent(text=original))))) }
+        val inst=InstrumentationRegistry.getInstrumentation()
+        fun foreground(): NotesActivity? =
+            androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry.getInstance()
+                .getActivitiesInStage(androidx.test.runner.lifecycle.Stage.RESUMED).filterIsInstance<NotesActivity>().singleOrNull()
+        fun onNotes(read: (NotesActivity) -> Unit) = inst.runOnMainSync { read(requireNotNull(foreground())) }
+        fun openFixture() {
+            // MIUI can suppress a background instrumentation activity launch. Use
+            // Android's public activity entry point and wait for the resumed UI.
+            val component=context.packageName+"/com.jeerovan.comfer.notes.NotesActivity"
+            inst.uiAutomation.executeShellCommand("am start -W -n "+component).let { fd ->
+                android.os.ParcelFileDescriptor.AutoCloseInputStream(fd).use { it.readBytes() }
+            }
+            compose.waitUntil(90000) {
+                compose.onAllNodesWithTag("note-editor").fetchSemanticsNodes(atLeastOneRootRequired=false).isNotEmpty()
+            }
+            compose.onNodeWithTag("note-editor").performClick()
+            compose.waitUntil(90000) { compose.onAllNodesWithTag("notes-editor").fetchSemanticsNodes().isNotEmpty() }
+        }
+        openFixture()
+        fun editor(v:android.view.View):LargeNoteInput? {
+            if(v is LargeNoteInput) return v
+            if(v is android.view.ViewGroup) for(i in 0 until v.childCount) editor(v.getChildAt(i))?.let{return it}
+            return null
+        }
+        fun windowReady():Boolean {
+            var result=false
+            onNotes { a -> editor(a.window.decorView)?.let { result=it.layout!=null && it.length() in 1..16384 } }
+            return result
+        }
+        fun selection():androidx.compose.ui.text.TextRange {
+            var range=androidx.compose.ui.text.TextRange.Zero
+            onNotes { range=ViewModelProvider(it)[NotesViewModel::class.java].canvasSelection }
+            return range
+        }
+        compose.waitUntil(30000){windowReady()}
+        compose.onNodeWithTag("notes-editor").performTouchInput { click(center) }
+        fun key(code:Int,mod:Int=0) {
+            val t=android.os.SystemClock.uptimeMillis()
+            for(action in listOf(android.view.KeyEvent.ACTION_DOWN,android.view.KeyEvent.ACTION_UP))
+                inst.sendKeySync(android.view.KeyEvent(t,t,action,code,0,mod))
+        }
+        key(android.view.KeyEvent.KEYCODE_A,android.view.KeyEvent.META_CTRL_ON)
+        compose.waitUntil(10000){selection().length==original.length+1}
+        key(android.view.KeyEvent.KEYCODE_C,android.view.KeyEvent.META_CTRL_ON)
+        var copied=false
+        onNotes { a ->
+            val clipboard=a.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            val uri=clipboard.primaryClip?.getItemAt(0)?.uri
+            copied=uri!=null && a.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText()=="\n"+original }==true
+        }
+        assertTrue("Select all copies the complete note through the Android clipboard",copied)
+        key(android.view.KeyEvent.KEYCODE_MOVE_HOME,android.view.KeyEvent.META_CTRL_ON)
+        compose.waitUntil(10000){selection().collapsed && selection().start==0}
+        for (page in 0 until 160) {
+            if (selection().length > 18000) break
+            key(android.view.KeyEvent.KEYCODE_PAGE_DOWN,android.view.KeyEvent.META_SHIFT_ON)
+            inst.waitForIdleSync()
+        }
+        assertTrue("Selection spans multiple native windows: "+selection(), selection().length>18000)
+        val range=selection()
+        assertEquals(0,range.min)
+        inst.sendStringSync("z")
+
+        compose.waitUntil(90000){
+            var done=false
+            onNotes { val m=ViewModelProvider(it)[NotesViewModel::class.java]
+                done=m.status=="Saved" && m.title.startsWith("z") }
+            done
+        }
+        val expected="z"+original.substring(range.max-1)
+        androidx.test.espresso.Espresso.closeSoftKeyboard()
+        androidx.test.espresso.Espresso.pressBack()
+        compose.waitUntil(90000) {
+            compose.onAllNodesWithTag("note-editor").fetchSemanticsNodes(atLeastOneRootRequired=false).isNotEmpty()
+        }
+        val saved=runBlocking { requireNotNull(NotesStore(NotesDatabase.get(context)).note("editor")).content }
+        assertTrue("Changed selection only",NoteFormatting.canvas(saved)==expected)
+        androidx.test.espresso.Espresso.pressBackUnconditionally()
+        compose.waitUntil(20000) {
+            var closed=false
+            inst.runOnMainSync { closed=foreground()==null }
+            closed
+        }
+        openFixture()
+        compose.waitUntil(30000){windowReady()}
+        var reopened=false
+        onNotes { val m=ViewModelProvider(it)[NotesViewModel::class.java]
+            reopened=m.title==saved.title && m.body.text==saved.text }
+        assertTrue("Same full note reopened",reopened)
+        onNotes { it.finish() }
+        inst.waitForIdleSync()
+    }
+
     @Test fun toolbarScrollHasNoBackButtonOrOptionsMenu() {
         launch()
         compose.onNodeWithContentDescription("Notes options").assertDoesNotExist()

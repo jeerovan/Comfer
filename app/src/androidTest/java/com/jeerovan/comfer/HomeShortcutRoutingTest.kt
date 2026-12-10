@@ -1,5 +1,6 @@
 package com.jeerovan.comfer
 
+import android.content.ComponentName
 import android.content.pm.ActivityInfo
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.*
@@ -27,22 +28,24 @@ class HomeShortcutRoutingTest {
         check(context.packageName.endsWith(".notificationtest"))
         compose.waitUntil(30_000) { StartupCoordinator.isReady }
         val ids = listOf("Center", "TopRight", "TopLeft", "BottomRight", "BottomLeft")
+        // Each fixture has a single activity, so Back returns to the launcher without
+        // depending on a pre-existing system Settings task or its OEM navigation.
+        val targets = ids.associateWith { if (it == "Center") "com.jeerovan.fixtures.mail" else "com.jeerovan.fixtures.chat" }
         val saved = ids.associateWith { PreferenceManager.getString(context, "Pattern_$it", null) }
         try {
-            ids.forEach { PreferenceManager.setString(context, "Pattern_$it",
-                if (it == "Center") "com.jeerovan.fixtures.mail" else "com.android.settings") }
+            targets.forEach { (id, target) -> PreferenceManager.setString(context, "Pattern_$id", target) }
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 var density = 1f
                 lateinit var model: SettingsViewModel
                 fun awaitHome() {
-                    compose.waitUntil(20_000) { resumed("com.jeerovan.comfer.notificationtest/com.jeerovan.comfer.MainActivity") }
+                    val home = ComponentName(context, MainActivity::class.java).flattenToString()
+                    compose.waitUntil(20_000) { resumed(home) }
                     scenario.onActivity {
                         density = it.resources.displayMetrics.density
                         model = ViewModelProvider(it)[SettingsViewModel::class.java]
                     }
                     compose.waitUntil(30_000) {
-                        ids.all { model.uiState.value.patternApps[it]?.packageName ==
-                            if (it == "Center") "com.jeerovan.fixtures.mail" else "com.android.settings" } &&
+                        targets.all { (id, target) -> model.uiState.value.patternApps[id]?.packageName == target } &&
                             compose.onAllNodesWithTag("home-gesture-surface").fetchSemanticsNodes().isNotEmpty()
                     }
                 }
@@ -71,7 +74,7 @@ class HomeShortcutRoutingTest {
                             }
                             up()
                         }
-                        val target = if (id == "Center") "com.jeerovan.fixtures.mail" else "com.android.settings"
+                        val target = targets.getValue(id)
                         try {
                             compose.waitUntil(15_000) { resumed(target) }
                         } catch (failure: Throwable) {

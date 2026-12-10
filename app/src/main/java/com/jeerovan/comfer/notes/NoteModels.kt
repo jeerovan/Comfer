@@ -1,15 +1,31 @@
 package com.jeerovan.comfer.notes
 
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.Serializable
 import java.util.UUID
 
 // Legacy item-list fields remain decodable; formatting and images are additive encrypted content.
+private val markEncoding = Json { encodeDefaults = true }
+
 @Serializable data class NoteItem(val id: String = UUID.randomUUID().toString(), val text: String = "", val checked: Boolean = false)
 @Serializable data class NoteContent(val title: String = "", val text: String = "", val checklist: Boolean = false, val items: List<NoteItem> = emptyList(), val marks: List<NoteMark> = emptyList(), val images: List<NoteImage> = emptyList()) {
     val meaningful: Boolean get() = title.isNotBlank() || text.isNotBlank() || items.any { it.text.isNotBlank() } || images.isNotEmpty()
     val preview: String get() = title.ifBlank { searchableText.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty() }.take(160)
     val searchableText: String get() = if (checklist) items.joinToString("\n") { it.text } else text
     fun asText() = if (!checklist) this else copy(checklist = false, text = listOf(text, items.joinToString("\n") { "[${if (it.checked) "x" else " "}] ${it.text}" }).filter { it.isNotEmpty() }.joinToString("\n"), items = emptyList())
+    // The budget counts user text in UTF-8 plus serialized formatting runs.
+    // Photo bytes, placement and record/sync metadata have independent storage.
+    fun requireEditableSize() {
+        val limit = 8L * 1024 * 1024
+        val separator = if (title.isNotEmpty() && text.isNotEmpty()) 1 else 0
+        val chars = title.length.toLong() + text.length + items.sumOf { it.text.length.toLong() }
+        if (marks.isEmpty() && chars * 3 + separator + items.size <= limit) return
+        val size = title.toByteArray().size.toLong() + text.toByteArray().size + separator +
+            items.sumOf { it.text.toByteArray().size.toLong() + 1 } +
+            if (marks.isEmpty()) 0 else markEncoding.encodeToString(marks).toByteArray().size
+        require(size <= limit) { "Text and formatting can use up to 8 MiB. Shorten the draft to save it." }
+    }
     fun validate() {
         require(items.map { it.id }.toSet().size == items.size) { "Duplicate checklist item" }
         require(items.all { it.id.isNotBlank() })
@@ -20,7 +36,7 @@ import java.util.UUID
         require(marks.filter{it.kind=="paragraph"}.all{it.value in NoteFormatting.paragraphs}) { "Invalid paragraph style" }
         val offsets=images.mapNotNull{it.offset}
         require(offsets.all{it in 0..NoteFormatting.canvas(this).length}&&offsets.zipWithNext().all{it.first<=it.second}) { "Invalid note image position" }
-        require(images.map{it.id}.distinct().size==images.size&&images.all{it.id.isNotBlank()&&it.jpeg.length in 4..400_000&&it.jpeg.startsWith("/9j/")&&it.width in 1..1440&&it.height in 1..1440}) { "Invalid note image" }
+        require(images.map{it.id}.distinct().size==images.size&&images.all{it.id.isNotBlank()&&it.jpeg.length in 4..400_000&&(it.jpeg.startsWith("/9j/") || it.jpeg.startsWith("iVBORw0KGgo"))&&it.width in 1..1440&&it.height in 1..1440}) { "Invalid note image" }
     }
 }
 @Serializable data class Note(
@@ -35,10 +51,11 @@ import java.util.UUID
 @Serializable data class NoteDraft(
     val id: String = UUID.randomUUID().toString(), val note: Note = Note(),
     val baseRevision: Long = -1, val revision: Long = 0, val selectionStart: Int = 0, val selectionEnd: Int = 0,
+    val remappedFrom: String? = null,
 )
 @Serializable data class NoteLabel(val id: String = UUID.randomUUID().toString(), val name: String, val tag: Boolean = false)
 @Serializable data class NotesPreferences(
-    val grid: Boolean = false, val sort: String = "updated", val notebook: String? = null,
+    val grid: Boolean = false, val sort: String = "manual", val notebook: String? = null,
     val showCompleted: Boolean = true, val scrollIndex: Int = 0, val scrollOffset: Int = 0,
     val moduleLocked: Boolean = false,
 )

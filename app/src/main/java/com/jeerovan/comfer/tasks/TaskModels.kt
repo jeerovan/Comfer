@@ -53,6 +53,7 @@ data class TaskSnapshot(
     val schema: Int = 1, val lists: List<TaskList> = listOf(TaskList("tasks", "Tasks")),
     val tasks: List<TaskItem> = emptyList(), val series: List<TaskSeries> = emptyList(),
     val preferences: TaskPreferences = TaskPreferences(),
+    @kotlinx.serialization.Transient val seriesRoots: Map<String,String> = emptyMap(),
 ) {
     fun validate() {
         require(schema == 1) { "Unsupported task data version" }

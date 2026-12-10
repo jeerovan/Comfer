@@ -353,6 +353,8 @@
     <string name="title_status_bar">Status Bar</string>
     <string name="show_hide_status_bar">Show/Hide status bar</string>
     <string name="more_from_jeerovan">More from Jeerovan</string>
+    <string name="parcel_party_subtitle">Do you like puzzles?</string>
+    <string name="technews_subtitle" translatable="false">AI &amp; Tech News</string>
     <string name="fife_subtitle">Encrypted Cloud Storage</string>
     <string name="scroll_speed">Scroll Speed</string>
     <string name="home_workspace">Workspace</string>
@@ -368,4 +370,11 @@
     <string name="refreshing_app_icons">Refreshing icons…</string>
     <string name="app_icons_refreshed">Icons refreshed</string>
     <string name="app_icons_refresh_failed">Couldn’t refresh icons. Tap to retry.</string>
+    <string name="sync_devices_title">Devices</string>
+    <string name="sync_device_unnamed">Unnamed device</string>
+    <string name="sync_device_current">This device · %1$s</string>
+    <string name="sync_device_trusted">Trusted for account protection</string>
+    <string name="sync_trust_device">Trust this device</string>
+    <string name="sync_trust_explain">Enter your current 24 words once to trust this device.</string>
+    <string name="sync_trust_confirm">Confirm device</string>
 </resources>

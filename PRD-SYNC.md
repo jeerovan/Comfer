@@ -20,12 +20,13 @@ Flutter app to sync and manage: Notes,Tasks,Journals.
 ## Backend
 
 Comfer already has a backend which fetches wallpaper assets, at /Volumes/JS/Repos/comferweb/ and it is hosted at https://comfer.jeerovan.com. It already has a local auth to manage wallpapers, uses local/cloud postgres database. Wallpaper service is free, but sync is going to be a paid service (subscription based).
-For sync, initialise a new backend at /Volumes/JS/Repos/comfersync/ in node.js which will be hosted at https://comfer.jeero.one
+The launcher and Flutter companion use the Node.js sync service in the [companion repository](../comfer_app/backend/). Its Cloudflare Workers are `comfer` and `comfer-beta`.
 
-- it will use local postgresql for development and neon.tech postgres via cloudflare hyperdrive
-- it will have email-otp based authentication using neon.tech
+- Each Worker uses its own PostgreSQL database through Hyperdrive. Production uses `comfer` and beta uses `comfer_test`.
+- Both clients use Jeero Auth email OTP with the `comfer/production` auth scope.
 - cloud will have only encrypted data
 - user will have 24 words recovery phrase only to decrypt data locally, no secondary authorised device
 - consult repository at /Volumes/JS/Repos/secure_file_vault for authentication, onboarding, encryption, sync, lost recovery phrase handling
 - sync is gated by a paid subscription which should appear before device registration
-- this project had subscription setup earlier, find in older commits and reimplement
+- Restore RevenueCat purchase support for the Android launcher, including active legacy subscribers. Play Publisher confirms subscription `comfer_pro_1` with the active `yearly` base plan. The backend must verify and bind the purchase to one Jeero account.
+- iOS and macOS use StoreKit directly. Windows and Linux read the account subscription. The [shared PRD](../comfer_app/PRD-APP.md) and [implementation plan](../comfer_app/PLAN-APP-IMPLEMENTATION.md) define enrollment, cross-device merge and Android layout restore.

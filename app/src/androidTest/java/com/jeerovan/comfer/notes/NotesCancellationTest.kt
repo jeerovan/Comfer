@@ -117,16 +117,20 @@ class NotesCancellationTest {
     }
 
     @Test fun realSaveFailureStillReportsErrorAndRetainsDraftForRetry()=runBlocking {
-        // Exercise the real storage size guard rather than disguising cancellation as a generic failure.
-        val oversized="x".repeat(1_000_001)
-        withContext(Dispatchers.Main.immediate) {
-            model.updateCanvas(TextFieldValue("Title\n$oversized"))
-            assertFalse(model.flush())
-            assertEquals("Couldn't save",model.status)
-            assertTrue(model.error.orEmpty().contains("1 MB"))
-            assertEquals(oversized,model.body.text)
+        // Fail a real Room write without imposing a product limit on editable text.
+        val sql = db.openHelper.writableDatabase
+        sql.execSQL("CREATE TRIGGER reject_qa_edit BEFORE UPDATE ON notes BEGIN SELECT RAISE(ABORT, 'QA write failure'); END")
+        try {
+            withContext(Dispatchers.Main.immediate) {
+                model.updateCanvas(TextFieldValue("Title\nKeep my edit"))
+                assertFalse(model.flush())
+                assertEquals("Couldn't save", model.status)
+                assertEquals("Keep my edit", model.body.text)
+            }
+            assertEquals("Original", saved())
+        } finally {
+            sql.execSQL("DROP TRIGGER reject_qa_edit")
         }
-        assertEquals("Original",saved())
         withContext(Dispatchers.Main.immediate) {
             model.updateCanvas(TextFieldValue("Title\nRecovered edit"))
             assertTrue(model.flush())

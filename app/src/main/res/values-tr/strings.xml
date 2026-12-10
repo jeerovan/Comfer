@@ -316,6 +316,7 @@
     <string name="title_status_bar">Durum Çubuğu</string>
     <string name="show_hide_status_bar">Durum çubuğunu göster/gizle</string>
     <string name="more_from_jeerovan">Jeerovan\'dan Daha Fazla Uygulama</string>
+    <string name="parcel_party_subtitle">Bulmacaları sever misin?</string>
     <string name="fife_subtitle">Şifrelenmiş Bulut Depolama</string>
     <string name="scroll_speed">Kaydırma hızı</string>
     <string name="title_glass_effect">Cam efekti</string>

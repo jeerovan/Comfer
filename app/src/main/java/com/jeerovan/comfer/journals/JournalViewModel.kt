@@ -41,7 +41,33 @@ class JournalViewModel(application: Application, private val savedState: android
             }
         } finally { busy.value = false; savedState["imageUri"] = null; prepareImagePicker(null) }
     }
-    val store = JournalStore(JournalDatabase.get(application))
+    private val syncEnabled = com.jeerovan.comfer.BuildConfig.COMFER_JOURNAL_SYNC
+    private val enrollment by lazy {
+        com.jeerovan.comfer.LauncherEnrollment(application, com.jeerovan.comfer.PlayBillingAccount(application))
+    }
+    val store = JournalStore(JournalDatabase.get(application)) {
+        // Lack of an accessible enrollment leaves the new entry local for first merge.
+        if (syncEnabled) try { enrollment.creationScope() } catch (_: Exception) { null } else null
+    }
+    private var syncJob: kotlinx.coroutines.Job? = null
+    private var syncAgain = false
+
+    fun requestJournalSync() {
+        if (!syncEnabled) return
+        if (syncJob?.isActive == true) {
+            syncAgain = true
+            return
+        }
+        syncJob = viewModelScope.launch {
+            do {
+                syncAgain = false
+                try { enrollment.syncJournals(store) }
+                catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+                catch (_: Exception) { /* The durable creation is retried on Save, unlock or reconnect. */ }
+            } while (syncAgain)
+        }
+    }
+
     val media = JournalMedia(application)
     private val commands = Channel<suspend () -> Unit>(Channel.UNLIMITED)
     private val mutableDraft = MutableStateFlow<JournalDraft?>(null)
@@ -89,6 +115,7 @@ class JournalViewModel(application: Application, private val savedState: android
                 if (finished) {
                     mutableDraft.value = store.ensureDraft(); captureDraft = null; liveEntryId.value = null
                     captureState.value = JournalSpeech.State.FINISHED
+                    if (!review && hasSpeechResults) requestJournalSync()
                     if (reason != null) error.value = reason
                 }
             }
@@ -107,14 +134,14 @@ class JournalViewModel(application: Application, private val savedState: android
         liveEntryId.value = captureDraft?.entryId
         speech.start(java.util.UUID.randomUUID().toString(), captureDraft!!.text, language, networkConsent)
     }
-    override fun onCleared() { speech.interrupt(); super.onCleared() }
+    override fun onCleared() { store.db.closedEditor(store); speech.interrupt(); super.onCleared() }
     val editing = MutableStateFlow<JournalEntry?>(null)
     val editDraft = MutableStateFlow<JournalDraft?>(null)
     init {
         viewModelScope.launch {
             try { com.jeerovan.comfer.StartupCoordinator.awaitReady(); if (!JournalProtection.requiresAuthentication(application) || JournalProtection.authorized()) openStorage() } catch (_: Exception) { error.value = "Journal could not be opened. Please reopen it." }
             for (command in commands) try { command() } catch (e: Exception) {
-                error.value = if (e is JournalConflict) e.message else "Could not save. Your draft is still here; try again."
+                error.value = if (e is JournalConflict || e is JournalTextTooLarge) e.message else "Could not save. Your draft is still here; try again."
                 busy.value = false
                 recoveryPending.value = pendingSpeech != null
             }
@@ -135,6 +162,7 @@ class JournalViewModel(application: Application, private val savedState: android
         editDraft.value?.let { editDraft.value = store.saveDraft(it) }
         pendingSpeech?.let { it(); pendingSpeech = null; recoveryPending.value = false }
         importPendingImage()
+        requestJournalSync()
         error.value = null
     }
     fun changeProtection(enabled: Boolean, done: () -> Unit) {
@@ -186,6 +214,7 @@ class JournalViewModel(application: Application, private val savedState: android
             val entry = store.submit(savedDraft)
             mutableDraft.value = store.ensureDraft()
             busy.value = false
+            requestJournalSync()
             onSaved(entry)
         }
     }
@@ -194,9 +223,9 @@ class JournalViewModel(application: Application, private val savedState: android
         editing.value = entry
         editDraft.value = buffer
     }
-    fun changeEdit(text: String? = null, image: String? = null, changeImage: Boolean = false, createdAt: Long? = null) = enqueueDraft {
+    fun changeEdit(text: String? = null, image: String? = null, changeImage: Boolean = false, createdAt: Long? = null, day: Long? = null) = enqueueDraft {
         val current = editDraft.value ?: return@enqueueDraft
-        val next = current.copy(text = text ?: current.text, image = if (changeImage) image else current.image, createdAt = createdAt ?: current.createdAt, day = if (createdAt == null) current.day else java.time.Instant.ofEpochMilli(createdAt).atZone(java.time.ZoneId.of(current.zone)).toLocalDate().toEpochDay())
+        val next = current.copy(text = text ?: current.text, image = if (changeImage) image else current.image, createdAt = createdAt ?: current.createdAt, day = day ?: current.day)
         editDraft.value = next
         editDraft.value = store.saveDraft(next)
     }
@@ -205,6 +234,7 @@ class JournalViewModel(application: Application, private val savedState: android
         val draft = editDraft.value ?: return@enqueue
         if (save) store.saveEdit(entry.copy(revision = draft.baseRevision), draft.text, draft.image, draft.createdAt ?: entry.createdAt, draft.day)
         else store.discardDraft(draft.key)
+        requestJournalSync()
         editing.value = null
         editDraft.value = null
         if (next != null) {
@@ -213,9 +243,9 @@ class JournalViewModel(application: Application, private val savedState: android
         }
     }
     fun delete(entry: JournalEntry, failed: () -> Unit = {}, done: (JournalEntry) -> Unit) = enqueue {
-        try { done(store.delete(entry)) }
+        try { done(store.delete(entry)); requestJournalSync() }
         catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
         catch (error: Exception) { failed(); throw error }
     }
-    fun restore(entry: JournalEntry) = enqueue { store.restore(entry) }
+    fun restore(entry: JournalEntry) = enqueue { store.restore(entry); requestJournalSync() }
 }

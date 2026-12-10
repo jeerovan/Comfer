@@ -13,7 +13,7 @@ composeBom = "2026.08.00"
 # Third-party libraries
 coilCompose = "2.7.0"
 paletteKtx = "1.0.0"
-purchases = "9.9.0"
+purchases = "10.26.0"
 reorderable = "3.0.0"
 
 # Networking

@@ -53,12 +53,17 @@ internal fun inlineChecks(text:String):List<InlineCheck> = Regex("(?m)^\\[([ xX]
     var activeSegment by remember(model.draft?.id){mutableIntStateOf(0)}
     val focuses=remember(model.draft?.id){mutableMapOf<String,FocusRequester>()}
     fun update(next:TextFieldValue,listEdit:Boolean=false){
-        val continued=if(next.text!=value.text)NoteFormatting.continueList(value.text,next.text)else null
+        if (next.text === value.text) {
+            value=next;model.selectCanvas(next.selection);return
+        }
+        val continued=if(next.text.length==value.text.length+1)NoteFormatting.continueList(value.text,next.text)else null
         val updated=continued?.let{TextFieldValue(it.first,TextRange(it.second))}?:next
         value=updated;model.updateCanvas(updated,listEdit,activeSegment)
     }
     fun toggle(start:Int){if(start+2<value.text.length){val c=if(value.text[start+1]==' ')"x" else " ";update(value.copy(text=value.text.replaceRange(start+1,start+2,c)))}}
-    LaunchedEffect(model.title,model.body.text){if(value.text.substringBefore('\n')!=model.title||value.text.substringAfter('\n',"")!=model.body.text){val next=text();value=TextFieldValue(next,TextRange(value.selection.start.coerceAtMost(next.length)))}}
+    LaunchedEffect(model.title,model.body.text){if(value.text.length!=model.title.length+model.body.text.length+(if(model.body.text.isEmpty())0 else 1) ||
+        !value.text.startsWith(model.title) || (model.body.text.isNotEmpty() && (value.text.getOrNull(model.title.length)!='\n' ||
+        !value.text.regionMatches(model.title.length+1,model.body.text,0,model.body.text.length)))){val next=text();value=TextFieldValue(next,TextRange(value.selection.start.coerceAtMost(next.length)))}}
     LaunchedEffect(model.findTarget,model.findSelection){val offset=when(model.findTarget){"title"->0;"body"->model.title.length+1;else->return@LaunchedEffect};value=value.copy(selection=TextRange((offset+model.findSelection.start).coerceAtMost(value.text.length),(offset+model.findSelection.end).coerceAtMost(value.text.length)))}
     LaunchedEffect(model.canvasCommand){model.canvasCommand?.let{command->if(commandSeen!=command.sequence){
         commandSeen=command.sequence
@@ -75,6 +80,17 @@ internal fun inlineChecks(text:String):List<InlineCheck> = Regex("(?m)^\\[([ xX]
         }
         focuses[model.images.getOrNull(activeSegment-1)?.id?:"note-text"]?.requestFocus()
     }}}
+    // Once opened, keep the same input connection when a long edit shrinks.
+    var large by remember(model.draft?.id){mutableStateOf(value.text.length>LARGE_CANVAS_THRESHOLD)}
+    if (value.text.length>LARGE_CANVAS_THRESHOLD && !large) SideEffect { large=true }
+    if (large) {
+        LargeNoteCanvas(model,value,modifier,{ next ->
+            activeSegment=model.images.count { (it.offset ?: Int.MAX_VALUE)<next.selection.start }
+            update(next)
+        },{ preview=it })
+        preview?.let { NotePhotoPreview(it,model){preview=null} }
+        return
+    }
     // Observe formatting in composition so toolbar-only edits invalidate text layout immediately.
     val marks=model.marks
     val heading=MaterialTheme.typography.headlineMedium
@@ -159,9 +175,14 @@ internal fun inlineChecks(text:String):List<InlineCheck> = Regex("(?m)^\\[([ xX]
 
         }
     }
-    preview?.let{image->AlertDialog(onDismissRequest={preview=null},text={NoteImageView(image,Modifier.fillMaxWidth())},
-        confirmButton={NotesIconButton(onClick={model.removeImage(image.id);preview=null}){Icon(Icons.Outlined.Delete,resources.getString(R.string.module_remove_image))}},
-        dismissButton={NotesIconButton(onClick={preview=null}){Icon(Icons.Outlined.Close,resources.getString(R.string.module_close_image))}})}
+    preview?.let { NotePhotoPreview(it,model){preview=null} }
+}
+
+@Composable private fun NotePhotoPreview(image:NoteImage,model:NotesViewModel,dismiss:()->Unit){
+    val resources=LocalResources.current
+    AlertDialog(onDismissRequest=dismiss,text={NoteImageView(image,Modifier.fillMaxWidth())},
+        confirmButton={NotesIconButton(onClick={model.removeImage(image.id);dismiss()}){Icon(Icons.Outlined.Delete,resources.getString(R.string.module_remove_image))}},
+        dismissButton={NotesIconButton(onClick=dismiss){Icon(Icons.Outlined.Close,resources.getString(R.string.module_close_image))}})
 }
 
 @Composable internal fun NoteImageView(image:NoteImage,modifier:Modifier=Modifier) {

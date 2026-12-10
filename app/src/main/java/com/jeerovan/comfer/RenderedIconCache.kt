@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.LauncherActivityInfo
+import android.content.res.Configuration
 import android.content.res.Resources
 import android.database.sqlite.SQLiteException
 import android.database.sqlite.SQLiteDatabase
@@ -15,6 +16,9 @@ import android.graphics.Rect
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.os.Build
+import android.os.Parcel
+import android.os.Process
+import android.util.Base64
 import android.util.LruCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,6 +28,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.ceil
 
@@ -39,7 +44,7 @@ internal fun iconApkStamp(app: ApplicationInfo): String =
 internal data class RenderedIconKey(val pkg: String, val profile: Int, val signature: String)
 
 internal class IconAppearance(context: Context, val pack: String?, themed: Boolean, colors: WallpaperThemeColors, light: Boolean) {
-    private val config = context.resources.configuration
+    private val config = Configuration(context.resources.configuration)
     private val packStamp = pack?.let {
         try { iconApkStamp(context.packageManager.getApplicationInfo(it, 0)) }
         catch (_: android.content.pm.PackageManager.NameNotFoundException) { null }
@@ -49,6 +54,25 @@ internal class IconAppearance(context: Context, val pack: String?, themed: Boole
         config.smallestScreenWidthDp, config.mcc, config.mnc, config.touchscreen, config.keyboard,
         config.navigation, if (Build.VERSION.SDK_INT >= 26) config.colorMode else 0,
         light, themed, if (themed) colors else null, pack, packStamp).joinToString("|")
+
+    // Android 11 can hold ResourcesManager's process-wide lock while opening another
+    // APK for its label. Reuse only personal-profile labels with the same resource
+    // inputs. The framework parcel includes package overlay paths unavailable in the SDK.
+    fun labelScope(info: LauncherActivityInfo): String? {
+        if (Build.VERSION.SDK_INT != Build.VERSION_CODES.R || info.user != Process.myUserHandle()) return null
+        val parcel = Parcel.obtain()
+        return try {
+            info.applicationInfo.writeToParcel(parcel, 0)
+            config.writeToParcel(parcel, 0)
+            parcel.writeString(Resources.getSystem().configuration.locales.toLanguageTags())
+            val digest = MessageDigest.getInstance("SHA-256").digest(parcel.marshall())
+            Base64.encodeToString(digest, Base64.NO_WRAP)
+        } catch (_: RuntimeException) {
+            null
+        } finally {
+            parcel.recycle()
+        }
+    }
 
     fun key(info: LauncherActivityInfo, serial: Long, edge: Int): RenderedIconKey {
         val component = info.componentName
@@ -104,7 +128,8 @@ internal object RenderedIconCache {
 
     fun reportFailure() { failures.incrementAndGet() }
     private var database: Store? = null
-    private var revision = 0L
+    @Volatile var revision = 0L
+        private set
     private val manualEpoch = MutableStateFlow(0L)
     val requests = manualEpoch.asStateFlow()
     private val status = MutableStateFlow(IconRefreshStatus.Idle)
@@ -113,14 +138,16 @@ internal object RenderedIconCache {
     internal val renders = AtomicLong()
 
     private class Store(context: Context) : SQLiteOpenHelper(context,
-        File(context.cacheDir, "launcher-icons-v1.db").absolutePath, null, 1) {
+        File(context.cacheDir, "launcher-icons-v1.db").absolutePath, null, 2) {
         override fun onCreate(db: SQLiteDatabase) {
-            db.execSQL("CREATE TABLE icons (pkg TEXT NOT NULL, profile INTEGER NOT NULL, signature TEXT NOT NULL, art BLOB NOT NULL, used INTEGER NOT NULL, PRIMARY KEY(pkg,profile))")
+            db.execSQL("CREATE TABLE icons (pkg TEXT NOT NULL, profile INTEGER NOT NULL, signature TEXT NOT NULL, art BLOB NOT NULL, used INTEGER NOT NULL, label TEXT, label_scope TEXT, PRIMARY KEY(pkg,profile))")
             db.execSQL("CREATE INDEX icon_age ON icons(used)")
         }
         override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-            db.execSQL("DROP TABLE IF EXISTS icons")
-            onCreate(db)
+            if (oldVersion < 2) {
+                db.execSQL("ALTER TABLE icons ADD COLUMN label TEXT")
+                db.execSQL("ALTER TABLE icons ADD COLUMN label_scope TEXT")
+            }
         }
     }
 
@@ -197,6 +224,40 @@ internal object RenderedIconCache {
             }
             bitmap
         }
+
+    suspend fun resolveLabel(
+        context: Context, key: RenderedIconKey, scope: String?, expectedRevision: Long,
+        loaded: String?, read: suspend () -> String,
+    ): String {
+        if (scope == null) return loaded ?: read()
+        val args = arrayOf(key.pkg, key.profile.toString(), key.signature)
+        if (loaded == null) {
+            val cached = lock.withLock {
+                if (expectedRevision != revision) return@withLock null
+                disk {
+                    db(context).rawQuery(
+                        "SELECT label FROM icons WHERE pkg=? AND profile=? AND signature=? AND label_scope=?",
+                        args + scope,
+                    ).use { if (it.moveToFirst()) it.getString(0) else null }
+                }
+            }
+            if (cached != null) return cached
+        }
+        // Do not hold the store lock across a foreign resource lookup.
+        val label = loaded ?: read()
+        if (label.length <= 1024) {
+            lock.withLock {
+                if (expectedRevision == revision) disk {
+                    val fields = ContentValues().apply {
+                        put("label", label)
+                        put("label_scope", scope)
+                    }
+                    db(context).update("icons", fields, "pkg=? AND profile=? AND signature=?", args)
+                }
+            }
+        }
+        return label
+    }
 
     suspend fun remove(context: Context, packages: Set<String>, profile: Int?) = withContext(Dispatchers.IO) {
         lock.withLock {
