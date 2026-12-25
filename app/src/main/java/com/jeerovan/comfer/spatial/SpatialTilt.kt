@@ -32,12 +32,16 @@ internal fun rememberSpatialTilt(
     scene: Any?,
     readRotation: (Display) -> Int = Display::getRotation,
 ): SpatialMotion {
+    // Still and loading scenes need only a centered pose. Leaving the active
+    // branch disposes its focus listener, lifecycle observer and sensor session.
+    if (!enabled) return remember { SpatialMotion(mutableStateOf(Offset.Zero)) }
+
     val context = LocalContext.current.applicationContext
     val view = LocalView.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val offset = remember(scene) { mutableStateOf(Offset.Zero) }
     val compositionScope = rememberCoroutineScope()
-    DisposableEffect(context, enabled, scene, view, lifecycle, readRotation) {
+    DisposableEffect(context, scene, view, lifecycle, readRotation) {
         val requested = MutableStateFlow<Display?>(null)
         // Retain Compose's frame clock while doing sensor service work on IO.
         val scope = CoroutineScope(compositionScope.coroutineContext +
@@ -127,7 +131,7 @@ internal fun rememberSpatialTilt(
             }
         }
         fun updateRegistration() {
-            val next = if (enabled && view.hasWindowFocus() &&
+            val next = if (view.hasWindowFocus() &&
                 lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) view.display else null
             if (requested.value !== next) {
                 requested.value = next

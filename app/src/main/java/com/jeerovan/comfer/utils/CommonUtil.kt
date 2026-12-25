@@ -25,6 +25,7 @@ import androidx.core.net.toUri
 import androidx.datastore.preferences.core.edit
 import androidx.documentfile.provider.DocumentFile
 import androidx.palette.graphics.Palette
+import com.jeerovan.comfer.InstallationWallpaper
 import com.jeerovan.comfer.KeyTextObject
 import com.jeerovan.comfer.ImageWorkOutcome
 import com.jeerovan.comfer.runScheduledImageWork
@@ -110,6 +111,15 @@ object CommonUtil {
             Toast.makeText(context, R.string.ui_app_launch_failed, Toast.LENGTH_SHORT).show()
         }
     }
+    fun openAppListing(context: Context) {
+        val packageName = context.packageName
+        try {
+            context.startActivity(Intent(Intent.ACTION_VIEW, "market://details?id=$packageName".toUri()))
+        } catch (_: Exception) {
+            openUrl("https://play.google.com/store/apps/details?id=$packageName", context)
+        }
+    }
+
     fun openUrl(url: String, context: Context) {
         try {
             val validUrl = if (url.startsWith("http://") || url.startsWith("https://")) url else "http://$url"
@@ -186,32 +196,16 @@ object CommonUtil {
         // Define common image file extensions
         val imageExtensions = setOf("jpg", "jpeg", "png", "bmp", "webp")
 
-        // List files, filter for images, and sort them
-        val imageFiles = directory.listFiles()
-            .filter { it.isFile && it.name?.substringAfterLast(".")?.lowercase() in imageExtensions }
-            .sortedBy { it.name }
+        // DocumentFile.name queries the provider. Sort a snapshot so each file
+        // needs only one name lookup, even in a large or remote folder.
+        val images = directory.listFiles().mapNotNull { file ->
+            if (!file.isFile) return@mapNotNull null
+            val name = file.name ?: return@mapNotNull null
+            if (name.substringAfterLast('.').lowercase() in imageExtensions) name to file.uri else null
+        }.sortedBy { it.first }
 
-        // If there are no image files, return null
-        if (imageFiles.isEmpty()) {
-            return@withContext null
-        }
-
-        // If there is no current wallpaper, return the first one
-        if (currentWallpaperUri == null) {
-            return@withContext imageFiles.first().uri
-        }
-
-        // Find the index of the current wallpaper
-        val currentIndex = imageFiles.indexOfFirst { it.uri == currentWallpaperUri }
-
-        // Determine the next index, looping back to the start if at the end
-        val nextIndex = if (currentIndex == -1 || currentIndex == imageFiles.lastIndex) {
-            0
-        } else {
-            currentIndex + 1
-        }
-
-        return@withContext imageFiles[nextIndex].uri
+        val currentIndex = images.indexOfFirst { it.second == currentWallpaperUri }
+        images.getOrNull(currentIndex + 1)?.second ?: images.firstOrNull()?.second
     }
 
     fun isColorDark(color: Color): Boolean {
@@ -485,7 +479,7 @@ object CommonUtil {
 
             val bitmap = decodeWallpaperBitmap(file, 512, 512) ?: return@withContext null
             try {
-                setWallpaperThemedColors(context, bitmap)
+                setWallpaperThemedColors(context, bitmap, file)
             } finally {
                 // 5. Important: Recycle the bitmap immediately as we only needed it for colors
                 bitmap.recycle()
@@ -592,8 +586,7 @@ object CommonUtil {
         try {
             // The setting may have been turned off while waiting or decoding.
             if (!PreferenceManager.getWallpaperOnLockScreen(context)) return@withContext false
-            WallpaperManager.getInstance(context).setBitmap(bitmap, null, true, WallpaperManager.FLAG_LOCK)
-            true
+            InstallationWallpaper.apply(context, bitmap, WallpaperManager.FLAG_LOCK)
         } catch (error: IOException) {
             Log.e("CommonUtil", "Could not apply lock wallpaper", error)
             false
@@ -637,14 +630,13 @@ object CommonUtil {
     ): Boolean {
         if (isDefaultLauncher(context)) {
             val setWallpaperOnLockScreen = PreferenceManager.getWallpaperOnLockScreen(context)
-            val wallpaperManager = WallpaperManager.getInstance(context)
             val flag = if (setWallpaperOnLockScreen) {
                 WallpaperManager.FLAG_SYSTEM or WallpaperManager.FLAG_LOCK
             } else {
                 WallpaperManager.FLAG_SYSTEM
             }
             try {
-                wallpaperManager.setBitmap(bitmap, null, true, flag)
+                if (!InstallationWallpaper.apply(context, bitmap, flag)) return false
             } catch (e: IOException) {
                 Log.e("CommonUtil", "Could not apply wallpaper", e)
                 return false
@@ -663,10 +655,10 @@ object CommonUtil {
         return true
     }
 
-    private suspend fun setWallpaperThemedColors(context: Context, bitmap: Bitmap) {
+    private suspend fun setWallpaperThemedColors(context: Context, bitmap: Bitmap, source: File? = null) {
         val colors = withContext(wallpaperProcessingDispatcher) {
             val palette = Palette.from(bitmap).generate()
-            val textColors = getThemedColorForUpperHalf(palette)
+            val (textColors, backdrop) = widgetPalette(bitmap)
             intArrayOf(
                 palette.lightMutedSwatch?.rgb
                     ?: Color.White.copy(alpha = 0.7f).toArgb(),
@@ -680,8 +672,9 @@ object CommonUtil {
                     ?: Color.White.toArgb(),
                 textColors.textColor.toArgb(),
                 textColors.shadowColor.toArgb(),
-                // Reuse the palette already computed for this wallpaper.
+                // Icons and Glass without Wallpaper colors still use the entire photo.
                 palette.dominantSwatch?.rgb ?: bitmap.getPixel(bitmap.width / 2, bitmap.height / 2),
+                backdrop,
             )
         }
         PreferenceManager.setThemedColors(
@@ -693,6 +686,8 @@ object CommonUtil {
             colors[4],
             colors[5],
             colors[6],
+            colors[7],
+            source,
         )
         context.dataStore.edit { preferences ->
             preferences[PreferenceKeys.WALLPAPER_UPDATE] = System.currentTimeMillis()
@@ -781,13 +776,22 @@ object CommonUtil {
         }
     }
 
-    fun getThemedColorForUpperHalf(palette: Palette): VibrantTextColorStyle {
-        // 1. Try to get the main Vibrant color for text
-        // If null, fallback to LightVibrant or a safe default like White
-        val textSwatch = palette.vibrantSwatch ?: palette.lightVibrantSwatch
-        val textColor = textSwatch?.rgb?.let { Color(it) } ?: Color.White
-
-        val shadowColor = if(isColorDark(textColor)) Color.White else Color.Black
-        return VibrantTextColorStyle(textColor, shadowColor)
+    private fun widgetPalette(bitmap: Bitmap): Pair<VibrantTextColorStyle, Int> {
+        // One small, even-height sample on the wallpaper dispatcher. Nearest-neighbor
+        // sampling keeps the sky out of the lower half, even for a one-row source.
+        val sample = Bitmap.createScaledBitmap(bitmap, 64, 128, false)
+        try {
+            val lower = Palette.from(sample).setRegion(0, 64, 64, 128).generate()
+            val swatch = lower.vibrantSwatch ?: lower.lightVibrantSwatch
+            val text = swatch?.rgb?.let { Color(it) } ?: Color.White
+            val shadow = if (isColorDark(text)) Color.White else Color.Black
+            // Include black and white when estimating the background behind the widgets.
+            val upper = Palette.from(sample).setRegion(0, 0, 64, 64)
+                .clearFilters().maximumColorCount(8).generate()
+            val backdrop = upper.dominantSwatch?.rgb ?: sample.getPixel(32, 32)
+            return VibrantTextColorStyle(text, shadow) to backdrop
+        } finally {
+            if (sample !== bitmap) sample.recycle()
+        }
     }
 }

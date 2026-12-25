@@ -24,12 +24,34 @@ internal object InstallationLossWatch {
         if (watches.optJSONObject(slot)?.optString("deviceId") == id) return
         val signature = crypto.sign(seed, crypto.tuple("comfer", 1, "loss-status", origin, scope.account, scope.generation, id))
         watches.put(slot, JSONObject().put("origin", origin).put("accountId", scope.account)
-            .put("generation", scope.generation).put("deviceId", id).put("signature", signature))
+            .put("generation", scope.generation).put("deviceId", id).put("signature", signature)
+            .put("home", LauncherHomes.active(context)))
         store.write(watches)
         wake()
     }
 
+    @Synchronized fun canClaimInitial(context: Context, account: PlayBillingAccount, owner: String): Boolean {
+        val watches = snapshot(context)
+        val initial = watches.keys().asSequence().filter {
+            watches.getJSONObject(it).optString("home", LauncherHomes.INITIAL) == LauncherHomes.INITIAL
+        }.toList()
+        return initial.isEmpty() || initial.any { slot ->
+            val watch = watches.getJSONObject(slot)
+            slot == "comfer.enrollment.v1." + crypto.hex(crypto.tuple(account.origin, account.issuer, owner,
+                watch.getString("accountId"), watch.getString("generation")))
+        }
+    }
+
     @Synchronized private fun snapshot(context: Context) = file(context).read() ?: JSONObject()
+
+    @Synchronized fun hasWorkspace(context: Context, origin: String, account: String,
+                                   exceptSlot: String? = null): Boolean {
+        val watches = snapshot(context)
+        return watches.keys().asSequence().any { slot ->
+            val row = watches.getJSONObject(slot)
+            slot != exceptSlot && row.getString("origin") == origin && row.getString("accountId") == account
+        }
+    }
 
     /** Recover the local enrollment namespace after an offline process restart. */
     @Synchronized fun activeNoteScope(context:Context, origin:String, slotFor:(String,String)->String):String? {
@@ -58,14 +80,21 @@ internal object InstallationLossWatch {
                 val id = watch.getString("deviceId")
                 val digest = crypto.hex(crypto.tuple(slot, id))
                 val done = UnassignedLoss.completed(context, digest)
+                var reset = false
                 if (!done) {
                     val challenge = crypto.encode(crypto.fresh())
                     val body = JSONObject().put("version",1).put("accountId",watch.getString("accountId"))
                         .put("generation",watch.getString("generation")).put("deviceId",id).put("challenge",challenge)
                     val reply = checkNotNull(http("$origin/v1/devices/loss-status", body, null,
-                        mapOf("Authorization" to "Comfer-Loss " + watch.getString("signature"))))
+                        mapOf("Authorization" to "Comfer-Loss " + watch.getString("signature"),
+                            "x-comfer-reset-version" to "1")))
                     check(reply.get("version") == 1 && reply.getString("challenge") == challenge && reply.get("reportedLost") is Boolean)
-                    if (!reply.getBoolean("reportedLost")) continue
+                    if (!reply.getBoolean("reportedLost")) {
+                        if (!reply.has("resetDigest")) continue
+                        val receipt = reply.get("resetDigest")
+                        check(receipt is String && Regex("[a-f0-9]{64}").matches(receipt))
+                        reset = true
+                    }
                 }
                 synchronized(this) {
                     val store = file(context)
@@ -73,10 +102,24 @@ internal object InstallationLossWatch {
                     if (current.optJSONObject(slot)?.optString("deviceId") != id) return@synchronized
                     val grant = BillingSessionFile(context,slot,slot)
                     val saved = grant.read()
-                    if (saved != null && saved.getString("id") != id) return@synchronized
-                    if (UnassignedLoss.record(context,digest)) {
-                        if (saved != null && saved.remove("ownerSigningSeed") != null) grant.write(saved)
-                        stop()
+                    if (saved != null && saved.getString("id") != id &&
+                        !(reset && saved.opt("active") == false)) return@synchronized
+                    val home = watch.optString("home", LauncherHomes.INITIAL)
+                    // Android reuses this owner's physical Home across generations.
+                    // Never detach it underneath an already replaced enrollment.
+                    if (reset) check(current.keys().asSequence().none { other ->
+                        other != slot && current.getJSONObject(other).optString("home", LauncherHomes.INITIAL) == home &&
+                            BillingSessionFile(context,other,other).read()?.optBoolean("active") == true
+                    })
+                    val pending=if(reset) UnassignedLoss.record(context,digest,home,resetSlot=slot)
+                        else PlayBillingAccount(context).recordLoss(context,slot,digest,home,
+                            watch.getString("accountId"),watch.getString("generation"))
+                    if (pending) {
+                        try {
+                            if (LauncherHomes.active(context) == home) WorkspaceRemoval.cancelReminders(context)
+                            if (!reset) grant.clear()
+                            else if (saved != null && saved.remove("ownerSigningSeed") != null) grant.write(saved)
+                        } finally { stop() }
                     } else {
                         grant.clear()
                         checkNotNull(context.noBackupFilesDir.listFiles())

@@ -9,6 +9,23 @@ import org.junit.Test
 import java.io.File
 
 class JournalLegacyEnrollmentTest {
+    @Test fun readHistoricalSourceMetadata() = runBlocking<Unit> {
+        val args = InstrumentationRegistry.getArguments()
+        org.junit.Assume.assumeTrue(args.getString("journalLegacyStage") == "read-source")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        check(BuildConfig.DEBUG && context.packageName == "com.jeerovan.comfer")
+        check(android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
+        val id = requireNotNull(args.getString("journalId"))
+        val entry = requireNotNull(JournalStore(JournalDatabase.get(context)).cloudRevision(id)).entry
+        check(entry.text.matches(Regex("Journal QA automatic [a-f0-9]{10}")))
+        java.time.ZoneId.of(entry.zone)
+        // Room deliberately clears the plaintext zone. Read the authenticated source document.
+        val metadata = JSONObject().put("id", entry.id).put("text", entry.text)
+            .put("created", entry.createdAt).put("updated", entry.updatedAt)
+            .put("day", entry.day).put("zone", entry.zone)
+        File(context.cacheDir, "qa-historical-journal.json").writeText(metadata.toString())
+    }
+
     @Test fun publishArchivedBuildEntries() = runBlocking<Unit> {
         org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("journalLegacyStage") == "publish")
         val context = InstrumentationRegistry.getInstrumentation().targetContext

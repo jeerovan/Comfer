@@ -343,4 +343,9 @@
     <string name="guide_last_refresh_label">ເຮັດ​ໃຫ້​ສົດ​ໃໝ່​ຄັ້ງ​ສຸດທ້າຍ​ສຳເລັດ</string>
     <string name="weather_enable_location">ເປີດຕຳແໜ່ງ</string>
     <string name="weather_location_unavailable">ບໍ່ພົບຕຳແໜ່ງ</string>
+    <string name="notification_access_prompt_title">ບໍ່ພາດການແຈ້ງເຕືອນ</string>
+    <string name="notification_access_prompt_body">ອະນຸຍາດໃຫ້ Comfer ອ່ານການແຈ້ງເຕືອນ ເພື່ອເບິ່ງການແຈ້ງເຕືອນ ແລະ ປ້າຍແອັບໃນໜ້າຈໍຫຼັກ ແລະ ຈັດການການແຈ້ງເຕືອນໃນກ່ອງຂາເຂົ້າ. ເລືອກ Comfer ໃນການຕັ້ງຄ່າ Android ແລ້ວເປີດສິດເຂົ້າເຖິງການແຈ້ງເຕືອນ.</string>
+    <string name="notification_access_enable">ເປີດສິດເຂົ້າເຖິງ</string>
+    <string name="notification_access_later">ໄວ້ພາຍຫຼັງ</string>
+    <string name="weather_setup_body">ເບິ່ງອຸນຫະພູມປັດຈຸບັນໃນໜ້າຈໍຫຼັກ. Comfer ໃຊ້ຕຳແໜ່ງໂດຍປະມານຂອງທ່ານ ເພື່ອຮັບຂໍ້ມູນສະພາບອາກາດໃນພື້ນທີ່ຈາກ Open-Meteo.</string>
 </resources>

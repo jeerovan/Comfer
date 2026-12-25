@@ -461,4 +461,6 @@
     <string name="tasks_reorder_hint">कार्य पकडले, व नंतर पुन्हा क्रमवारीत आणण्याकरीता ते ढकलून टाका.</string>
     <string name="tasks_list_hint">यादी पुन्हनामांकन किंवा नष्ट करण्याकरीता कार्य यादी नावावर दाबून ठेवा.</string>
     <string name="module_purple">जांभळा</string>
+    <string name="tasks_open_failed">कामे उघडता आली नाहीत. फोन अनलॉक करा आणि मोकळी जागा तपासा. तुमची सेव्ह केलेली कामे रीसेट केलेली नाहीत.</string>
+    <string name="tasks_component_unavailable">कार्यांसाठी आवश्यक असलेला एक घटक उपलब्ध नाही. Google Play वर Comfer चे अपडेट तपासा. अ‍ॅपचा डेटा मिटवू नका.</string>
 </resources>

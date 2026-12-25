@@ -21,7 +21,9 @@ class TaskPersistenceTest {
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
     private lateinit var previous: TaskSnapshot
     @Before fun setup() = runBlocking {
-        check(context.packageName.endsWith(".notificationtest"))
+        check(context.packageName.endsWith(".notificationtest") ||
+            (context.packageName.endsWith(".privacyqa") &&
+                InstrumentationRegistry.getArguments().getString("storageUpgrade") == "yes"))
         withTimeout(20000) { StartupCoordinator.awaitReady() }
         previous = TaskStore.snapshot(context)
         TaskStore.exclusive(context) { TaskStore.write(context, TaskSnapshot()) }
@@ -75,8 +77,7 @@ class TaskPersistenceTest {
         TaskStore.change(context, drag) { reorderTask(it, peer, -1) }
         TaskStore.change(context) { it.copy(preferences = it.preferences.copy(sort = "alphabetical")) }
         TaskStore.change(context, TaskDrag.atDrop(id)) { reorderTask(it, id, -1) }
-        val file = File(context.noBackupFilesDir, "tasks.db")
-        val reopened = Room.databaseBuilder(context, TaskDatabase::class.java, file.absolutePath).build()
+        val reopened = TaskStorage.open(context)
         try {
             val saved = reopened.dao().orderIntents().single { it.listId == "tasks" && it.parentKey.isEmpty() && !it.completed }
             assertEquals(content, reopened.dao().authoredEdit(peer))
@@ -97,33 +98,733 @@ class TaskPersistenceTest {
         assertNull(pending.document)
     }
 
-    @Test fun historicalTaskRetriesItsFirstUploadAndPrefersRecordedTime() = runBlocking {
+    @Test fun listDeletionSurvivesLostReceiptAndPreservesOnlyLaterTasks() = listDeletionRace(false)
+    @Test fun concurrentFinalListDeletesProduceOneFreshEmptyList() = listDeletionRace(true)
+
+    @Test fun laterSubtaskKeepsParentButNotEarlierSibling() = listDeletionRace(false, localFamily = true)
+
+    @Test fun moveRemovalMergesOlderRemoteTasksAndKeepsLaterTasksInWork() =
+        listDeletionRace(false, moving = true)
+
+    @Test fun earlierOfflineTaskFollowsIncomingMoveAndLaterOneRestoresWork() =
+        listDeletionRace(false, receivingMove = true)
+
+    @Test fun moveSeparatesRemoteChildrenBeforeReceiptReplay() =
+        listDeletionRace(false, moving = true, split = true)
+
+    @Test fun incomingMoveSeparatesLocalChildren() =
+        listDeletionRace(false, receivingMove = true, split = true)
+
+    @Test fun incomingMoveRestoresOnlyEditedSharedChild() =
+        listDeletionRace(false, receivingMove = true, split = true, shared = true)
+
+    @Test fun parentEditedAfterMoveKeepsOriginalIdInWork() =
+        listDeletionRace(false, receivingMove=true, split=true, shared=true, parentEdit=true)
+
+    @Test fun remoteParentEditBeforeMoveReceiptKeepsEarlierChildrenInDestination() =
+        listDeletionRace(false, moving=true, split=true, parentEdit=true)
+
+    @Test fun movedChildAlreadyKnownWhenParentEditArrives() =
+        listDeletionRace(false,moving=true,split=true,parentEdit=true,shared=true)
+
+    @Test fun largeTaskFamilyAndMoveResumeOnlyAfterLastPart() =
+        listDeletionRace(false,large=true)
+
+    @Test fun recurringListMoveSeparatesLaterOccurrenceAndPreservesCompletion() =
+        listDeletionRace(false,moving=true,recurring=true,split=true)
+
+    @Test fun recurringListMoveRetainsProjectedDaysThroughRetry() =
+        listDeletionRace(false,moving=true,recurring=true)
+
+    @Test fun laterRemoteCompletionRetainsOneSuccessor() =
+        listDeletionRace(false,localCompletion=100)
+
+    @Test fun laterLocalCompletionRetainsOneSuccessorAfterRetry() =
+        listDeletionRace(false,localCompletion=300)
+
+    @Test fun returningFamilyReopensOnlyItsOwnChildOrder() =
+        listDeletionRace(false, roundTrip = true)
+
+    @Test fun laterChildFollowsIncomingParentMove() =
+        listDeletionRace(false, roundTrip = true, childRace = "move")
+
+    @Test fun incomingLaterChildFollowsLocalParentMove() =
+        listDeletionRace(false, roundTrip = true, childRace = "child")
+
+    private fun listDeletionRace(deleteBoth: Boolean, localFamily: Boolean = false, moving: Boolean = false,
+                                 receivingMove: Boolean = false, split: Boolean = false, shared: Boolean = false, parentEdit: Boolean = false, recurring: Boolean = false, large: Boolean = false,
+                                 roundTrip: Boolean = false, localCompletion: Long? = null, childRace: String? = null) = runBlocking {
+        val scope = EnrollmentScope("qa",taskId(),taskId(),null)
+        val slot = "list-test-" + taskId()
+        val key = ByteArray(32) { it.toByte() }
+        val work = taskId()
+        val dao = TaskDatabase.get(context).dao()
+        val history = mutableListOf<org.json.JSONObject>()
+        var frozen: String? = null
+        var ready = false
+        var parentReady = false
+        val staged = mutableMapOf<String,MutableList<String>>()
+        fun group(op: String, rows: List<org.json.JSONObject>) {
+            history += org.json.JSONObject().put("operationId", op).put("members", org.json.JSONArray(
+                rows.map { org.json.JSONObject(it.toString()).put("revision", (it.getString("baseRevision").toLong()+1).toString()) }))
+        }
+        val setup = taskId()
+        group(setup, listOf(TaskList("tasks","Tasks"), TaskList(work,"Work")).map {
+            EnrollmentCrypto.taskCollectionMember(scope,"task-list",it.collectionDocument(),setup,0,key,key)
+        })
+        fun latest(wire: String) = history.asReversed().firstNotNullOfOrNull { op ->
+            val members = op.getJSONArray("members")
+            (0 until members.length()).map { members.getJSONObject(it) }.firstOrNull { it.getString("id")==wire }
+        }
+        fun request(route:String, body:org.json.JSONObject):org.json.JSONObject {
+            val result = org.json.JSONObject().put("version",1).put("generation",scope.generation)
+            if (body.has("bootstrapId")) result.put("bootstrapId",body.getString("bootstrapId"))
+            when (route) {
+                "sync/bootstrap/start" -> result.put("cursor","first")
+                "sync/bootstrap/page" -> result.put("nextCursor","end").put("complete",true).put("entries",org.json.JSONArray())
+                "sync/bootstrap/complete" -> result.put("cursor",org.json.JSONObject.NULL)
+                "sync/feed" -> {
+                    val i = if(body.isNull("cursor")) 0 else history.indexOfFirst { it.getString("operationId")==body.getString("cursor") }+1
+                    val next = history.getOrNull(i)
+                    result.put("cursor",next?.getString("operationId") ?: body.get("cursor")).put("hasMore",i+1<history.size)
+                        .put("groups",org.json.JSONArray(listOfNotNull(next))).put("taskDeletionReady",true).put("taskListsReady",true)
+                        .put("taskListDeletionReady",ready && body.getInt("taskSchemaVersion") >= 4)
+                        .put("taskFamiliesReady",ready && body.getInt("taskSchemaVersion") >= 5)
+                        .put("taskListMoveReady",ready && body.getInt("taskSchemaVersion") >= 6)
+                        .put("taskBatchReady",parentReady && body.getInt("taskSchemaVersion") >= 9)
+                        .put("taskSeriesMoveReady",parentReady && body.getInt("taskSchemaVersion") >= 8)
+                        .put("taskParentMoveReady",parentReady && body.getInt("taskSchemaVersion") >= 7)
+                }
+                "sync/state" -> {
+                    check(roundTrip)
+                    val ids=body.getJSONArray("identities")
+                    result.put("entities",org.json.JSONArray(List(ids.length()) {
+                        val order=ids.getJSONObject(it)
+                        assertEquals("task-order",order.getString("kind"))
+                        requireNotNull(latest(order.getString("id")))
+                    }))
+                }
+                "sync/operations" -> {
+                    assertTrue(ready)
+                    if (roundTrip) {
+                        val items=body.getJSONArray("members")
+                        val all=List(items.length()) { items.getJSONObject(it) }
+                        var returning=false
+                        for (m in all) {
+                            val old=latest(m.getString("id"))
+                            if ((old?.getString("revision") ?: "0")!=m.getString("baseRevision"))
+                                throw BillingResponse(409,"stale_revision")
+                            if (old?.getString("action")=="delete") {
+                                assertEquals("task-order",m.getString("kind"))
+                                returning=true
+                            }
+                        }
+                        val op=body.getString("operationId")
+                        group(op,all)
+                        if (returning) history.last().put("returnsTaskOrder",true)
+                        return result.put("operationId",op).put("members",history.last().getJSONArray("members"))
+                    }
+                    if (large) {
+                        assertEquals(9,body.getInt("taskSchemaVersion"))
+                        assertTrue(parentReady)
+                        val op=body.getString("operationId")
+                        val batch=body.getJSONObject("batch")
+                        val index=batch.getInt("index")
+                        val bytes=batch.getString("bytes")
+                        val digest=MessageDigest.getInstance("SHA-256").digest(bytes.toByteArray()).joinToString("") { "%02x".format(it) }
+                        assertEquals(batch.getJSONArray("hashes").getString(index),digest)
+                        val parts=staged.getOrPut(op) { mutableListOf() }
+                        result.put("operationId",op)
+                        if (index<parts.size) {
+                            assertEquals(bytes,parts[index])
+                            if (parts.size==1) return result.put("nextPart",1)
+                            return result.put("members",history.last().getJSONArray("members"))
+                        }
+                        assertEquals(parts.size,index)
+                        parts.add(bytes)
+                        if (index==0) throw java.io.IOException("Lost part acknowledgement")
+                        val buffer=java.io.ByteArrayOutputStream()
+                        for (part in parts) buffer.write(android.util.Base64.decode(part,android.util.Base64.URL_SAFE))
+                        val members=org.json.JSONArray(buffer.toString("UTF-8"))
+                        assertEquals(batch.getInt("count"),members.length())
+                        assertTrue(members.length()>128)
+                        group(op,List(members.length()) { members.getJSONObject(it) })
+                        history.last().put("memberCount",members.length())
+                        throw java.io.IOException("Lost commit receipt")
+                    }
+                    if (receivingMove && !(parentEdit && parentReady)) {
+                        val op = body.getString("operationId")
+                        val members = body.getJSONArray("members")
+                        group(op,List(members.length()) { members.getJSONObject(it) })
+                        return result.put("operationId",op).put("members",history.last().getJSONArray("members"))
+                    }
+                    assertEquals(if (localCompletion!=null) 3 else if (recurring) 8 else if (moving) 6 else if (parentEdit) 7 else if (localFamily) 5 else 4,body.getInt("taskSchemaVersion"))
+                    val members = body.getJSONArray("members")
+                    val op = body.getString("operationId")
+                    if (frozen == null) {
+                        frozen = body.toString()
+                        group(op, List(members.length()) { members.getJSONObject(it) })
+                        throw java.io.IOException("Lost list receipt")
+                    }
+                    assertTrue("Replay must be identical", frozen == body.toString())
+                    result.put("operationId", op).put("members",history.last().getJSONArray("members"))
+                }
+                else -> error("Unexpected route")
+            }
+            return result
+        }
+        suspend fun transfer() = LauncherTaskTransfer(context,scope,slot,key,key,::request,{ block->runBlocking { block() } }).run()
+        try {
+            transfer()
+            if (roundTrip) {
+                ready=true
+                parentReady=true
+                val root=TaskItem(listId=work,title="Parent")
+                val child=TaskItem(listId=work,title="Open",parentId=root.id)
+                val done=child.copy(id=taskId(),title="Done",completedAt=1L)
+                TaskStore.change(context,null,authored=100L) { it.copy(tasks=listOf(root,child,done)) }
+                transfer()
+                if (childRace != null) {
+                    val op=taskId()
+                    val changes=mutableListOf<org.json.JSONObject>()
+                    if (childRace == "move") {
+                        TaskStore.change(context,null,authored=300L) { s ->
+                            s.saveTask(s.tasks.single { it.id==child.id }.copy(title="Edited"))
+                        }
+                        for (h in dao.replicaHeads(slot)) {
+                            val doc=org.json.JSONObject(h.document)
+                            if (h.kind=="task") {
+                                val item=TaskDocument.parse(doc).task.copy(listId="tasks")
+                                val moved=TaskDocument(item,com.jeerovan.comfer.notes.NoteEdit(200L,taskId()))
+                                changes += EnrollmentCrypto.taskMember(scope,moved,op,h.revision,key,key)
+                            } else if (h.kind=="task-order") {
+                                if (doc.isNull("parentId")) {
+                                    val empty=org.json.JSONObject(h.document).put("members",org.json.JSONArray())
+                                    changes += EnrollmentCrypto.taskCollectionMember(scope,h.kind,empty,op,h.revision,key,key)
+                                } else {
+                                    changes += org.json.JSONObject().put("kind",h.kind).put("id",h.wire)
+                                        .put("action","delete").put("baseRevision",h.revision.toString()).put("parents",org.json.JSONArray())
+                                }
+                                doc.put("listId","tasks").put("id",org.json.JSONArray(h.logicalId).put(0,"tasks").toString())
+                                changes += EnrollmentCrypto.taskCollectionMember(scope,h.kind,doc,op,0,key,key)
+                            }
+                        }
+                    } else {
+                        TaskStore.change(context,null,authored=200L) { s ->
+                            s.saveTask(s.tasks.single { it.id==root.id }.copy(listId="tasks"))
+                        }
+                        val edited=TaskDocument(child.copy(title="Edited"),com.jeerovan.comfer.notes.NoteEdit(300L,taskId()))
+                        changes += EnrollmentCrypto.taskMember(scope,edited,op,1,key,key)
+                    }
+                    group(op,changes)
+                    val count=history.size
+                    transfer()
+                    transfer()
+                    val tasks=dao.tasks()
+                    assertEquals(setOf(root.id,child.id,done.id),tasks.map { it.id }.toSet())
+                    assertTrue(tasks.all { it.listId=="tasks" && (it.id==root.id || it.parentId==root.id) })
+                    assertEquals("Edited",tasks.single { it.id==child.id }.title)
+                    assertEquals(1L,tasks.single { it.id==done.id }.completedAt)
+                    assertEquals(count+1,history.size)
+                    val accepted=dao.replicaHeads(slot).single { it.kind=="task" && it.localId==child.id }
+                    val doc=TaskDocument.parse(org.json.JSONObject(accepted.document))
+                    assertEquals("tasks",doc.task.listId)
+                    assertEquals("Edited",doc.task.title)
+                    assertEquals(300L,doc.edit.utcMicros)
+                    assertNull(dao.replicaState().single { it.scope==slot }.packet)
+                    for (task in tasks) assertNull(dao.authoredEdit(task.id))
+                    return@runBlocking
+                }
+                for ((dest,time) in listOf("tasks" to 200L,work to 300L)) {
+                    val count=history.size
+                    TaskStore.change(context,null,authored=time) { state ->
+                        state.saveTask(state.tasks.single { it.id==root.id }.copy(listId=dest))
+                    }
+                    transfer()
+                    assertEquals(count+1,history.size)
+                    val tasks=dao.tasks()
+                    assertEquals(3,tasks.size)
+                    assertTrue(tasks.all { it.listId==dest && (it.id==root.id || it.parentId==root.id) })
+                    assertEquals(1L,tasks.single { it.id==done.id }.completedAt)
+                    assertNull(dao.replicaState().single { it.scope==slot }.packet)
+                    for (task in tasks) assertNull(dao.authoredEdit(task.id))
+                }
+                assertTrue(history.last().getBoolean("returnsTaskOrder"))
+                return@runBlocking
+            }
+            if (localCompletion!=null) {
+                val day=LocalDate.now().plusDays(7).toEpochDay()
+                val template=TaskItem(listId=work,title="Water plants",day=day)
+                val def=TaskSeries(taskId(),taskJson.encodeToString(template),taskJson.encodeToString(TaskRepeat(count=3)))
+                val create=taskId()
+                group(create,listOf(EnrollmentCrypto.taskCollectionMember(scope,"task-series",
+                    com.jeerovan.comfer.TaskSeriesDocument(def.id,def,null).json(),create,0,key,key)))
+                transfer()
+                val first=dao.tasks().single()
+                TaskStore.change(context,null,authored=localCompletion) { it.completeTask(first.id,true) }
+                val completion=dao.tasks().single { it.id==first.id }.completedAt
+                assertNotNull(completion)
+                val peer=TaskDocument(first.copy(completedAt=200L),com.jeerovan.comfer.notes.NoteEdit(200,taskId()))
+                val op=taskId()
+                val order=org.json.JSONObject().put("version",1).put("id",peer.groupId).put("listId",work)
+                    .put("parentId",org.json.JSONObject.NULL).put("completed",true).put("edit",org.json.JSONObject.NULL)
+                    .put("members",org.json.JSONArray(listOf(first.id)))
+                group(op,listOf(EnrollmentCrypto.taskMember(scope,peer,op,0,key,key),
+                    EnrollmentCrypto.taskCollectionMember(scope,"task-order",order,op,0,key,key)))
+                ready=true
+                if (localCompletion>200) {
+                    try { transfer(); fail("Expected lost receipt") } catch (_:java.io.IOException) {}
+                }
+                transfer()
+                transfer()
+                val rows=dao.tasks()
+                assertEquals(2,rows.size)
+                assertEquals(if (localCompletion>200) completion else 200L,rows.single { it.id==first.id }.completedAt)
+                val next=rows.single { it.completedAt==null }
+                assertEquals("${def.id}:1",next.id)
+                assertEquals(day+1,next.day)
+                assertEquals(if(localCompletion>200) 4 else 3,history.size)
+                assertNull(dao.authoredEdit(first.id))
+                assertNull(dao.replicaState().single().packet)
+                return@runBlocking
+            }
+            if (large) {
+                val root=TaskItem(listId=work,title="Family")
+                val tasks=listOf(root)+List(126) { TaskItem(listId=work,title="Child $it",parentId=root.id,position=it) }
+                TaskStore.change(context,null,authored=100) { it.copy(tasks=tasks) }
+                ready=true
+                for (n in 1..2) {
+                    parentReady=false
+                    if (n==2) TaskStore.change(context,null,authored=200) { it.moveList(work,"tasks",true) }
+                    transfer()
+                    assertEquals(n,history.size)
+                    parentReady=true
+                    try { transfer(); fail("Missing part") } catch (_:java.io.IOException) {}
+                    assertEquals(n,history.size)
+                    try { transfer(); fail("Missing commit") } catch (_:java.io.IOException) {}
+                    assertEquals(n+1,history.size)
+                    transfer()
+                    transfer()
+                    assertEquals(n+1,history.size)
+                    assertNull(dao.replicaState().single().packet)
+                    assertEquals(tasks.map { it.id }.toSet(),dao.tasks().map { it.id }.toSet())
+                }
+                assertTrue(dao.tasks().all { it.listId=="tasks" })
+                assertEquals(126,dao.tasks().count { it.parentId==root.id })
+                return@runBlocking
+            }
+            if (recurring) {
+                val template=TaskItem(listId=work,title="Daily",day=20000L)
+                val series=TaskSeries(taskId(),taskJson.encodeToString(template),taskJson.encodeToString(TaskRepeat(count=3)))
+                val op=taskId()
+                group(op,listOf(EnrollmentCrypto.taskCollectionMember(scope,"task-series",
+                    com.jeerovan.comfer.TaskSeriesDocument(series.id,series,null).json(),op,0,key,key)))
+                transfer()
+                val ids=dao.tasks().map { it.id }.toSet()
+                assertEquals(3,ids.size)
+                TaskStore.change(context,null,authored=200) { it.moveList(work,"tasks",true) }
+                ready=true
+                transfer()
+                assertNull("Hold until every reader understands schedule moves",frozen)
+                if (split) {
+                    // A second device publishes its edits while the move is offline.
+                    val pending=TaskStore.snapshot(context).tasks.associateBy { it.occurrence }
+                    val remote=taskId()
+                    val dates=listOf(
+                        TaskDocument(pending.getValue(0).copy(listId=work,completedAt=1L),com.jeerovan.comfer.notes.NoteEdit(100,taskId())),
+                        TaskDocument(pending.getValue(1).copy(listId=work,title="One date"),com.jeerovan.comfer.notes.NoteEdit(300,taskId())))
+                    group(remote,dates.flatMap { date ->
+                        val order=org.json.JSONObject().put("version",1).put("id",date.groupId).put("listId",work)
+                            .put("parentId",org.json.JSONObject.NULL).put("completed",date.task.completedAt!=null)
+                            .put("edit",org.json.JSONObject.NULL).put("members",org.json.JSONArray(listOf(date.task.id)))
+                        listOf(EnrollmentCrypto.taskMember(scope,date,remote,0,key,key),
+                            EnrollmentCrypto.taskCollectionMember(scope,"task-order",order,remote,0,key,key))
+                    })
+                }
+                parentReady=true
+                try { transfer(); fail("Expected lost series receipt") } catch (_: java.io.IOException) {}
+                transfer()
+                transfer()
+                assertEquals(if (split) 4 else 3,history.size)
+                val snapshot=TaskStore.snapshot(context)
+                assertEquals(ids,snapshot.tasks.map { it.id }.toSet())
+                if (split) {
+                    val fresh=snapshot.lists.single { it.name=="Work" }
+                    assertNotEquals(work,fresh.id)
+                    assertEquals("One date",snapshot.tasks.single { it.listId==fresh.id }.title)
+                    assertEquals(1L,snapshot.tasks.single { it.occurrence==0 }.completedAt)
+                    assertEquals(setOf(0,2),snapshot.tasks.filter { it.listId=="tasks" }.map { it.occurrence }.toSet())
+                } else assertTrue(snapshot.tasks.all { it.listId=="tasks" })
+                assertEquals("tasks",taskJson.decodeFromString<TaskItem>(snapshot.series.single().template).listId)
+                return@runBlocking
+            }
+            if (receivingMove) {
+                val parent = if (split) TaskItem(listId=work,title="Parent") else null
+                val earlier = TaskItem(listId=work,title="Earlier",parentId=parent?.id)
+                val later = TaskItem(listId=work,title="Later",parentId=parent?.id)
+                TaskStore.change(context,null,authored=150) { it.copy(tasks=listOfNotNull(parent,earlier)) }
+                val op=taskId()
+                val replacement=taskId()
+                val changes = mutableListOf(EnrollmentCrypto.taskDeletion(scope,work,replacement,
+                    com.jeerovan.comfer.notes.NoteEdit(200,taskId()),op,1,key,key,"task-list","Work","tasks"))
+                if (shared) {
+                    ready=true
+                    TaskStore.change(context,null,authored=160) { it.copy(tasks=it.tasks+later.copy(title="Original")) }
+                    transfer()
+                    val before = dao.replicaHeads(slot)
+                    assertEquals(3,before.count { it.kind=="task" })
+                    for (head in before) {
+                        if (head.kind=="task") {
+                            val original=TaskDocument.parse(org.json.JSONObject(head.document))
+                            val move=TaskDocument(original.task.copy(listId="tasks"),com.jeerovan.comfer.notes.NoteEdit(200,taskId()))
+                            changes += EnrollmentCrypto.taskMember(scope,move,op,1,key,key)
+                        }
+                        if (head.kind=="task-order") {
+                            changes += org.json.JSONObject().put("kind","task-order").put("id",head.wire)
+                                .put("action","delete").put("baseRevision","1").put("parents",org.json.JSONArray())
+                            val order=org.json.JSONObject(head.document).put("listId","tasks")
+                            val group=org.json.JSONArray(order.getString("id")).put(0,"tasks")
+                            order.put("id",group.toString())
+                            changes += EnrollmentCrypto.taskCollectionMember(scope,"task-order",order,op,0,key,key)
+                        }
+                    }
+                }
+                if (parentEdit) TaskStore.change(context,null,authored=300) { state ->
+                    state.copy(tasks=state.tasks.map { if(it.id==parent!!.id) it.copy(title="Updated") else it })
+                } else TaskStore.change(context,null,authored=300) { it.copy(tasks=it.tasks.filterNot { row -> row.id==later.id }+later) }
+                group(op,changes)
+                ready=true
+                transfer()
+                if (parentEdit) {
+                    assertEquals(3,history.size)
+                    assertEquals(replacement,dao.tasks().single { it.id==parent!!.id }.listId)
+                    parentReady=true
+                    try { transfer();fail("Expected lost receipt") } catch(_:java.io.IOException) {}
+                    transfer()
+                    transfer()
+                    val rows=dao.tasks()
+                    val original=rows.single { it.listId==replacement }
+                    assertEquals(parent!!.id,original.id)
+                    assertEquals("Updated",original.title)
+                    val copy=rows.single { it.listId=="tasks" && it.parentId==null }
+                    assertEquals("Parent",copy.title)
+                    assertEquals(setOf(earlier.id,later.id),rows.filter { it.listId=="tasks" && it.parentId==copy.id }.map { it.id }.toSet())
+                    assertEquals(4,history.size)
+                    assertEquals(4,rows.size)
+                    for (row in rows) assertNull(dao.authoredEdit(row.id))
+                    return@runBlocking
+                }
+                val byTitle=dao.tasks().associateBy { it.title }
+                if (parent != null) {
+                    val copy = dao.tasks().single { it.listId==replacement && it.parentId==null }
+                    assertNotEquals(parent.id,copy.id)
+                    assertEquals("Parent",copy.title)
+                    assertEquals(parent.id,byTitle.getValue("Earlier").parentId)
+                    assertEquals(copy.id,byTitle.getValue("Later").parentId)
+                    assertEquals(4,dao.tasks().size)
+                    if (shared) {
+                        val orders = dao.replicaHeads(slot).filter { it.kind=="task-order" }
+                            .map { org.json.JSONObject(it.document) }
+                        for ((owner,child) in mapOf(parent.id to earlier.id,copy.id to later.id)) {
+                            val members = orders.single { it.optString("parentId")==owner }.getJSONArray("members")
+                            assertEquals(1,members.length())
+                            assertEquals(child,members.getString(0))
+                        }
+                        val size=history.size
+                        transfer()
+                        assertEquals(size,history.size)
+                    }
+                } else assertEquals(2,byTitle.size)
+                for ((title,list) in mapOf("Earlier" to "tasks","Later" to replacement)) {
+                    val row=byTitle.getValue(title)
+                    assertEquals(list,row.listId)
+                    val head=dao.replicaHeads(slot).single { it.kind=="task" && it.localId==row.id }
+                    assertEquals(list,TaskDocument.parse(org.json.JSONObject(head.document)).task.listId)
+                    assertNull(dao.authoredEdit(row.id))
+                }
+                assertTrue(dao.lists().none { it.id==work })
+                return@runBlocking
+            }
+            if (moving) {
+                val seen = TaskDocument(TaskItem(listId=work,title="Seen"),com.jeerovan.comfer.notes.NoteEdit(100,taskId()))
+                val op = taskId()
+                val order = org.json.JSONObject().put("version",1).put("id",seen.groupId).put("listId",work)
+                    .put("parentId",org.json.JSONObject.NULL).put("completed",false).put("edit",org.json.JSONObject.NULL)
+                    .put("members",org.json.JSONArray(listOf(seen.task.id)))
+                val initial=mutableListOf(EnrollmentCrypto.taskMember(scope,seen,op,0,key,key),
+                    EnrollmentCrypto.taskCollectionMember(scope,"task-order",order,op,0,key,key))
+                val known=TaskDocument(TaskItem(listId=work,title="Known",parentId=seen.task.id),
+                    com.jeerovan.comfer.notes.NoteEdit(120,taskId()))
+                if (shared) {
+                    val nested=org.json.JSONObject(order.toString()).put("parentId",seen.task.id)
+                        .put("id",known.groupId).put("members",org.json.JSONArray(listOf(known.task.id)))
+                    initial += EnrollmentCrypto.taskMember(scope,known,op,0,key,key)
+                    initial += EnrollmentCrypto.taskCollectionMember(scope,"task-order",nested,op,0,key,key)
+                }
+                group(op,initial)
+                transfer()
+                TaskStore.change(context,null,authored=200) { it.moveList(work,"tasks",true) }
+                transfer()
+                assertNull(frozen)
+                val unseen = listOf(150L,300L).map { stamp ->
+                    TaskDocument(TaskItem(listId=work,title="Task $stamp",parentId=if (split) seen.task.id else null),com.jeerovan.comfer.notes.NoteEdit(stamp,taskId()))
+                }
+                val remote = taskId()
+                if (parentEdit) {
+                    val updated=TaskDocument(seen.task.copy(title="Updated"),com.jeerovan.comfer.notes.NoteEdit(350,taskId()))
+                    order.put("members",org.json.JSONArray(listOfNotNull(unseen.first().task.id,known.task.id.takeIf { shared })))
+                        .put("parentId",seen.task.id).put("id",unseen.first().groupId)
+                    group(remote,listOf(EnrollmentCrypto.taskMember(scope,updated,remote,1,key,key),
+                        EnrollmentCrypto.taskMember(scope,unseen.first(),remote,0,key,key),
+                        EnrollmentCrypto.taskCollectionMember(scope,"task-order",order,remote,if(shared) 1 else 0,key,key)))
+                    ready=true
+                    parentReady=true
+                    try { transfer();fail("Expected lost receipt") } catch(_:java.io.IOException) {}
+                    transfer()
+                    transfer()
+                    val rows=dao.tasks()
+                    val original=rows.single { it.listId!="tasks" }
+                    assertEquals(seen.task.id,original.id)
+                    assertEquals("Updated",original.title)
+                    val copy=rows.single { it.listId=="tasks" && it.parentId==null }
+                    assertEquals("Seen",copy.title)
+                    assertEquals(copy.id,rows.single { it.title=="Task 150" }.parentId)
+                    if (shared) assertEquals(copy.id,rows.single { it.title=="Known" }.parentId)
+                    assertEquals(if(shared) 4 else 3,rows.size)
+                    assertEquals(4,history.size)
+                    return@runBlocking
+                }
+                if (split) order.put("members",org.json.JSONArray(unseen.map { it.task.id }))
+                    .put("parentId",seen.task.id).put("id",unseen.first().groupId)
+                else order.put("members",org.json.JSONArray((unseen + seen).map { it.task.id }))
+                group(remote,unseen.map { EnrollmentCrypto.taskMember(scope,it,remote,0,key,key) } +
+                    EnrollmentCrypto.taskCollectionMember(scope,"task-order",order,remote,if (split) 0 else 1,key,key))
+                ready=true
+                try { transfer(); fail("Expected lost move receipt") } catch (_: java.io.IOException) {}
+                transfer()
+                val replacement = dao.lists().single { it.name=="Work" }
+                assertNotEquals(work,replacement.id)
+                assertEquals(setOf("Seen","Task 150"),dao.tasks().filter { it.listId=="tasks" }.map { it.title }.toSet())
+                if (split) {
+                    val copy = dao.tasks().single { it.listId==replacement.id && it.parentId==null }
+                    assertNotEquals(seen.task.id,copy.id)
+                    assertEquals("Seen",copy.title)
+                    assertEquals(seen.task.id,dao.tasks().single { it.title=="Task 150" }.parentId)
+                    assertEquals(copy.id,dao.tasks().single { it.title=="Task 300" }.parentId)
+                    assertEquals(4,dao.tasks().size)
+                } else assertEquals("Task 300",dao.tasks().single { it.listId==replacement.id }.title)
+                assertTrue(dao.listDeletions(slot).isEmpty())
+                assertEquals(4,history.size)
+                return@runBlocking
+            }
+            if (localFamily) {
+                val root = TaskItem(listId=work,title="Parent")
+                val child = root.copy(id=taskId(),parentId=root.id,title="Later")
+                val sibling = child.copy(id=taskId(),title="Earlier")
+                TaskStore.change(context,null,authored=100) { it.copy(tasks=listOf(root,child,sibling)) }
+                TaskStore.change(context,null,authored=300) { state ->
+                    state.copy(tasks=state.tasks.map { if(it.id==child.id) it.copy(title="Later edit") else it })
+                }
+                val replacement = taskId()
+                val op = taskId()
+                group(op,listOf(EnrollmentCrypto.taskDeletion(scope,work,replacement,
+                    com.jeerovan.comfer.notes.NoteEdit(200,taskId()),op,1,key,key,"task-list","Work")))
+                transfer()
+                transfer()
+                assertEquals(setOf(root.id,child.id),dao.tasks().map { it.id }.toSet())
+                assertEquals(root.id,dao.tasks().single { it.id==child.id }.parentId)
+                assertTrue(dao.tasks().all { it.listId==replacement })
+                assertNull(dao.authoredEdit(sibling.id))
+                assertEquals(100L,dao.authoredEdit(root.id)?.utcMicros)
+                assertEquals(300L,dao.authoredEdit(child.id)?.utcMicros)
+                assertEquals(2,history.size)
+                ready=true
+                try { transfer(); fail("Expected lost family receipt") } catch (_: java.io.IOException) {}
+                transfer()
+                assertEquals(3,history.size)
+                assertEquals(5,history.last().getJSONArray("members").length())
+                assertNull(dao.authoredEdit(child.id))
+                assertEquals(root.id,dao.tasks().single { it.id==child.id }.parentId)
+                TaskStore.change(context,null,authored=600) { state ->
+                    state.copy(tasks=state.tasks.map { if(it.id==child.id) it.copy(title="Newest") else it })
+                }
+                val next = taskId()
+                val freshList = taskId()
+                val freshRoot = taskId()
+                val freshChild = taskId()
+                val stamp = com.jeerovan.comfer.notes.NoteEdit(500,taskId())
+                fun retireOrder(parent: String?) = org.json.JSONObject().put("kind","task-order")
+                    .put("id",EnrollmentCrypto.taskIdentity(key,"task-order",orderId(replacement,parent,false)))
+                    .put("baseRevision","1").put("parents",org.json.JSONArray()).put("action","delete")
+                group(next,listOf(
+                    EnrollmentCrypto.taskDeletion(scope,replacement,freshList,stamp,next,1,key,key,"task-list","Work"),
+                    EnrollmentCrypto.taskDeletion(scope,child.id,freshChild,stamp,next,1,key,key),
+                    EnrollmentCrypto.taskDeletion(scope,root.id,freshRoot,stamp,next,1,key,key),
+                    retireOrder(null),retireOrder(root.id)))
+                frozen = null
+                try { transfer(); fail("Expected recovered family receipt loss") } catch (_: java.io.IOException) {}
+                transfer()
+                assertEquals(5,history.size)
+                val docs = dao.replicaHeads(slot).filter { it.kind=="task" }
+                    .map { TaskDocument.parse(org.json.JSONObject(it.document)) }.associateBy { it.task.id }
+                assertEquals(setOf(freshRoot,freshChild),docs.keys)
+                assertEquals(100L,docs.getValue(freshRoot).edit.utcMicros)
+                assertEquals(600L,docs.getValue(freshChild).edit.utcMicros)
+                assertEquals(freshRoot,docs.getValue(freshChild).task.parentId)
+                assertTrue(dao.tasks().all { it.listId==freshList })
+                assertEquals(root.id,dao.tasks().single { it.title=="Newest" }.parentId)
+                // The peer's edit is already in the replica when an older
+                // list removal freezes. It must carry the unchanged parent.
+                TaskStore.change(context,null,authored=550) { it.moveList(freshList,null,true) }
+                frozen=null
+                try { transfer(); fail("Expected list retirement receipt loss") } catch (_: java.io.IOException) {}
+                transfer()
+                assertEquals(6,history.size)
+                val surviving = dao.tasks()
+                assertEquals(setOf("Parent","Newest"),surviving.map { it.title }.toSet())
+                val recovered = surviving.single { it.title=="Parent" }
+                assertNotEquals(freshList,recovered.listId)
+                assertEquals(recovered.id,surviving.single { it.title=="Newest" }.parentId)
+                assertTrue(dao.listDeletions(slot).isEmpty())
+                // Older standalone delete packets cannot retire a parent alone.
+                TaskStore.change(context,null,authored=800) { it.deleteTask(recovered.id) }
+                transfer()
+                assertEquals(6, history.size)
+                assertNull(dao.replicaState().single().packet)
+                assertTrue(dao.authoredEdit(recovered.id)?.deleted == true)
+                return@runBlocking
+            }
+            TaskStore.change(context,null,authored=200) { it.moveList(work,null,true) }
+            transfer()
+            assertNull(frozen)
+            val op = taskId()
+            if (deleteBoth) {
+                group(op, listOf(EnrollmentCrypto.taskDeletion(scope,"tasks",taskId(),
+                    com.jeerovan.comfer.notes.NoteEdit(250,taskId()),op,1,key,key,"task-list","Tasks")))
+            } else {
+            val docs = listOf(100L,300L).map { stamp ->
+                TaskDocument(TaskItem(listId=work,title="Task $stamp",createdAt=0,updatedAt=0),
+                    com.jeerovan.comfer.notes.NoteEdit(stamp,taskId()))
+            }
+            val order = org.json.JSONObject().put("version",1).put("id",docs.first().groupId).put("listId",work)
+                .put("parentId",org.json.JSONObject.NULL).put("completed",false).put("edit",org.json.JSONObject.NULL)
+                .put("members",org.json.JSONArray(docs.map { it.task.id }))
+            group(op, docs.map { EnrollmentCrypto.taskMember(scope,it,op,0,key,key) } +
+                EnrollmentCrypto.taskCollectionMember(scope,"task-order",order,op,0,key,key))
+            }
+            ready = true
+            try { transfer(); fail("Expected lost list receipt") } catch (_: java.io.IOException) {}
+            transfer()
+            if (deleteBoth) {
+                val fresh = dao.lists().single()
+                assertEquals("Tasks", fresh.name)
+                assertFalse(fresh.id in setOf(work, "tasks"))
+                assertEquals(fresh.id, dao.preferences()?.selectedList)
+                assertTrue(dao.tasks().isEmpty())
+            } else {
+                val survivor = dao.tasks().single()
+                assertEquals("Task 300", survivor.title)
+                assertNotEquals(work, survivor.listId)
+                assertEquals("Work", dao.lists().single { it.id==survivor.listId }.name)
+            }
+            assertFalse(dao.lists().any { it.id==work })
+            assertTrue(dao.listDeletions(slot).isEmpty())
+            assertEquals(3, history.size)
+        } finally {
+            val db = TaskDatabase.get(context).openHelper.writableDatabase
+            for (table in listOf("task_list_deletions","task_replica_heads","task_replica_state"))
+                db.execSQL("DELETE FROM $table WHERE scope=?",arrayOf(slot))
+        }
+    }
+
+    @Test fun historicalTaskRetriesItsFirstUploadAndPrefersRecordedTime() = historicalTaskTransfer("tasks")
+
+    @Test fun onlyWorkWaitsForEveryReaderAndRetriesWithoutCreatingTasks() = historicalTaskTransfer(taskId())
+
+    @Test fun expiredTaskCursorAfterLostReceiptKeepsEachCreationOnce() =
+        historicalTaskTransfer("tasks", expireCursor = true)
+
+    @Test fun interruptedTaskSnapshotResumesAtTheNextPage() =
+        historicalTaskTransfer("tasks", expireCursor = true, interruptPage = true)
+
+    private fun historicalTaskTransfer(listId:String, expireCursor:Boolean = false,
+        interruptPage:Boolean = false) = runBlocking {
         val scope=EnrollmentScope("qa",taskId(),taskId(),null)
         val slot="task-test-"+taskId()
         val key=ByteArray(32) { it.toByte() }
-        val initial=TaskItem(id=taskId(),listId="tasks",title="Historical",createdAt=1000,updatedAt=9000000)
-        TaskStore.exclusive(context) { TaskStore.write(context, TaskSnapshot(tasks=listOf(initial))) }
+        val initial=TaskItem(id=taskId(),listId=listId,title="Historical",createdAt=1000,updatedAt=9000000)
+        val custom = listId!="tasks"
+        val name = if(custom) "Work" else "Personal"
+        var ready = !custom
         val incomplete=initial.copy(id=taskId(),title="Local pending edit without a frozen snapshot")
-        TaskStore.exclusive(context) { TaskStore.write(context,TaskSnapshot(tasks=listOf(initial,incomplete))) }
+        TaskStore.exclusive(context) { TaskStore.write(context,TaskSnapshot(lists=listOf(TaskList(listId,name)),preferences=TaskPreferences(selectedList=listId),tasks=listOf(initial,incomplete))) }
         val dao=TaskDatabase.get(context).dao()
         dao.authoredEdits(listOf(TaskAuthoredEdit(incomplete.id,taskId(),7000000,false,null)))
         val history=mutableListOf<org.json.JSONObject>()
         var firstBody:String?=null
         var entries=0
+        // A null cursor always starts at sequence zero. Pin a prior
+        // deletion so this fixture expires an actual saved position.
+        if (expireCursor) {
+            val retired = org.json.JSONObject().put("kind","task").put("action","delete")
+                .put("id",EnrollmentCrypto.encode(ByteArray(32){42})).put("revision","2")
+                .put("parents",org.json.JSONArray())
+            history += org.json.JSONObject().put("operationId",taskId())
+                .put("members",org.json.JSONArray().put(retired))
+        }
+        var expired = false
+        var starts = 0
+        var firstPages = 0
+        var interrupted = false
+        var pinnedId: String? = null
         fun request(route:String,body:org.json.JSONObject):org.json.JSONObject {
             val reply=org.json.JSONObject().put("version",1).put("generation",scope.generation)
             if(body.has("bootstrapId")) reply.put("bootstrapId",body.getString("bootstrapId"))
             when(route) {
-                "sync/bootstrap/start" -> reply.put("cursor","first")
-                "sync/bootstrap/page" -> reply.put("nextCursor","end").put("complete",true).put("entries",org.json.JSONArray())
-                "sync/bootstrap/complete" -> reply.put("cursor",org.json.JSONObject.NULL)
+                "sync/bootstrap/start" -> { starts++; reply.put("cursor","first") }
+                "sync/bootstrap/page" -> {
+                    val snapshot = org.json.JSONArray()
+                    for (group in history) {
+                        val members = group.getJSONArray("members")
+                        for (i in 0 until members.length()) {
+                            snapshot.put(org.json.JSONObject(members.getJSONObject(i).toString())
+                                .put("operationId",group.getString("operationId")))
+                        }
+                    }
+                    if (interruptPage && expired) {
+                        if (body.getString("cursor") == "first") {
+                            firstPages++
+                            pinnedId = body.getString("bootstrapId")
+                            reply.put("nextCursor","second").put("complete",false)
+                                .put("entries",org.json.JSONArray().put(snapshot.get(0)))
+                        } else {
+                            assertEquals("second",body.getString("cursor"))
+                            assertEquals(pinnedId,body.getString("bootstrapId"))
+                            if (!interrupted) {
+                                interrupted = true
+                                throw java.io.IOException("Page two interrupted")
+                            }
+                            snapshot.remove(0)
+                            reply.put("nextCursor","end").put("complete",true).put("entries",snapshot)
+                        }
+                    } else reply.put("nextCursor","end").put("complete",true).put("entries",snapshot)
+                }
+                "sync/bootstrap/complete" -> reply.put("cursor",history.lastOrNull()?.getString("operationId") ?: org.json.JSONObject.NULL)
                 "sync/feed" -> {
+                    if (expireCursor && !expired && entries == 1) {
+                        check(!body.isNull("cursor"))
+                        expired=true
+                        throw BillingResponse(409,"bootstrap_required")
+                    }
+                    if (body.getInt("taskSchemaVersion")>=3) reply.put("taskListsReady",ready).put("taskDeletionReady", true)
                     val at=if(body.isNull("cursor")) 0 else history.indexOfFirst { it.getString("operationId")==body.getString("cursor") }+1
                     val group=history.getOrNull(at)
                     reply.put("cursor",group?.getString("operationId") ?: body.get("cursor"))
                         .put("hasMore",at+1<history.size).put("groups",org.json.JSONArray(listOfNotNull(group)))
                 }
                 "sync/operations" -> {
+                    assertTrue(ready)
+                    assertEquals(if(custom) 3 else 1,body.getInt("taskSchemaVersion"))
                     check(!body.has("localCreation"))
                     val op=body.getString("operationId")
                     val members=body.getJSONArray("members")
@@ -134,6 +835,11 @@ class TaskPersistenceTest {
                     }
                     if(firstBody==null) {
                         firstBody=body.toString()
+                        val list=records.single { it.getString("kind")=="task-list" }
+                        val savedName=EnrollmentCrypto.openTaskCollection(scope,list,op,0,key,key)
+                        assertEquals(name,savedName.getString("name"))
+                        assertEquals(listId,savedName.getString("id"))
+                        assertFalse(savedName.has("edit"))
                         val task=records.single { it.getString("kind")=="task" }
                         val doc=EnrollmentCrypto.openTaskMember(scope,task,op,0,key,key)
                         assertNull(doc.edit.utcMicros)
@@ -141,7 +847,7 @@ class TaskPersistenceTest {
                         history+=org.json.JSONObject().put("operationId",op).put("members",org.json.JSONArray(records))
                         throw java.io.IOException("Synthetic lost reply")
                     }
-                    assertEquals(firstBody,body.toString())
+                    assertTrue("Unexpected partial list write", firstBody == body.toString())
                     reply.put("operationId",op).put("members",org.json.JSONArray(records))
                     entries++
                 }
@@ -151,9 +857,44 @@ class TaskPersistenceTest {
         }
         suspend fun sync()=LauncherTaskTransfer(context,scope,slot,key,key,::request,{ action->runBlocking { action() } }).run()
         try {
+            if(custom) {
+                sync()
+                assertNull(firstBody)
+                ready=true
+            }
             try { sync(); fail("Expected lost reply") } catch (_:java.io.IOException) {}
+            if (interruptPage) {
+                try { sync(); fail("Expected interrupted snapshot") } catch (_:java.io.IOException) {}
+                assertTrue(interrupted)
+                assertEquals(listOf(0,1),dao.snapshotPages(slot).map { it.page })
+                assertEquals(setOf(initial.id,incomplete.id),TaskStore.snapshot(context).tasks.map { it.id }.toSet())
+            }
             sync()
+            if (interruptPage) {
+                assertEquals(1,firstPages)
+                assertTrue(dao.snapshotPages(slot).isEmpty())
+            }
             assertEquals(1,entries)
+            if (expireCursor) {
+                assertTrue(expired)
+                assertEquals(2,starts)
+                assertEquals(setOf(initial.id,incomplete.id),TaskStore.snapshot(context).tasks.map { it.id }.toSet())
+                assertNull(dao.replicaState().single().packet)
+            }
+            assertEquals(name,dao.lists().single().name)
+            assertEquals(listId,dao.preferences()?.selectedList)
+            val rename = taskId()
+            val nameDoc = TaskList(listId, "Shared", renameMicros = 6000000, renameId = taskId()).collectionDocument()
+            val renamed = EnrollmentCrypto.taskCollectionMember(scope, "task-list", nameDoc, rename, 1, key, key).put("revision", "2")
+            history += org.json.JSONObject().put("operationId", rename).put("members", org.json.JSONArray(listOf(renamed)))
+            TaskStore.change(context, null, authored=5000000) { snapshot ->
+                snapshot.copy(lists = snapshot.lists.map { it.copy(name = "Earlier") })
+            }
+            assertEquals(5000000L, dao.lists().single().renameMicros)
+            sync()
+            assertEquals("Shared", TaskStore.snapshot(context).lists.single().name)
+            assertEquals("Shared", dao.lists().single().name)
+            assertEquals(6000000L, dao.lists().single().renameMicros)
             val winner=TaskDocument(initial.copy(title="Recorded"),com.jeerovan.comfer.notes.NoteEdit(4000000,taskId()))
             val next=taskId()
             val task=EnrollmentCrypto.taskMember(scope,winner,next,1,key,key).put("revision","2")
@@ -169,11 +910,67 @@ class TaskPersistenceTest {
             assertEquals("Recorded",TaskStore.snapshot(context).tasks.single { it.id==initial.id }.title)
             assertEquals(7000000L,requireNotNull(dao.authoredEdit(incomplete.id)).utcMicros)
             assertNull(TaskDatabase.get(context).dao().authoredEdit(initial.id))
+            if (custom) {
+                val secondId = taskId()
+                suspend fun deliver(label: String, base: Long) {
+                    val operation = taskId()
+                    val other = TaskList(secondId, label, renameMicros = 8000000 + base, renameId = taskId())
+                    val member = EnrollmentCrypto.taskCollectionMember(scope, "task-list", other.collectionDocument(),
+                        operation, base, key, key).put("revision", (base + 1).toString())
+                    history += org.json.JSONObject().put("operationId", operation).put("members", org.json.JSONArray(listOf(member)))
+                    sync()
+                }
+                deliver("Shared", 0)
+                val displayed = TaskStore.snapshot(context).lists.associate { it.id to it.name }
+                assertEquals("Shared", displayed[minOf(listId, secondId)])
+                assertEquals("Shared (2)", displayed[maxOf(listId, secondId)])
+                assertEquals(listOf("Shared", "Shared"), dao.lists().map { it.name })
+                assertEquals(listId, dao.preferences()?.selectedList)
+                assertTrue(dao.tasks().all { it.listId == listId })
+                sync()
+                deliver("Personal", 1)
+                assertEquals(mapOf(listId to "Shared", secondId to "Personal"),
+                    TaskStore.snapshot(context).lists.associate { it.id to it.name })
+                // Schema 3 cannot publish a whole-list removal. A surviving
+                // reader must never observe its tasks disappearing one by one.
+                val deletion = TaskStore.change(context, null, authored = 10000000) { it.moveList(listId, null, true) }
+                sync()
+                assertNotNull(dao.authoredEdit(initial.id))
+                assertEquals(listOf(secondId), dao.lists().map { it.id })
+                // A delayed rename still belongs to the deleted identity.
+                val delayed = taskId()
+                val oldName = TaskList(listId, "Delayed", renameMicros = 9000000, renameId = taskId()).collectionDocument()
+                val lateMember = EnrollmentCrypto.taskCollectionMember(scope, "task-list", oldName,
+                    delayed, 2, key, key).put("revision", "3")
+                history += org.json.JSONObject().put("operationId", delayed).put("members", org.json.JSONArray(listOf(lateMember)))
+                sync()
+                assertEquals("A delayed rename must not recreate a removed list", listOf(secondId), dao.lists().map { it.id })
+                val reopened = TaskStorage.open(context)
+                try {
+                    reopened.openHelper.readableDatabase.query(
+                        "SELECT listId, name, utcMicros, mutation FROM task_list_deletions WHERE scope=?", arrayOf(slot)
+                    ).use { row ->
+                        assertTrue(row.moveToFirst())
+                        assertEquals(listId, row.getString(0))
+                        assertEquals("Shared", row.getString(1))
+                        assertEquals(10000000L, row.getLong(2))
+                        assertNotNull(java.util.UUID.fromString(row.getString(3)))
+                        assertFalse(row.moveToNext())
+                    }
+                } finally { reopened.close() }
+                TaskStore.undo(context, deletion)
+                TaskDatabase.get(context).openHelper.readableDatabase.query(
+                    "SELECT 1 FROM task_list_deletions WHERE scope=?", arrayOf(slot)
+                ).use { assertFalse(it.moveToFirst()) }
+                assertTrue(dao.lists().any { it.id == listId })
+            }
             assertEquals(1,entries)
         } finally {
             val db=TaskDatabase.get(context).openHelper.writableDatabase
+            db.execSQL("DELETE FROM task_list_deletions WHERE scope=?",arrayOf(slot))
             db.execSQL("DELETE FROM task_replica_heads WHERE scope=?",arrayOf(slot))
             db.execSQL("DELETE FROM task_replica_state WHERE scope=?",arrayOf(slot))
+            db.execSQL("DELETE FROM task_snapshot_pages WHERE scope=?",arrayOf(slot))
         }
     }
 
@@ -249,8 +1046,7 @@ class TaskPersistenceTest {
                     it.seriesId==root && it.occurrence==completed.occurrence
                 }.completedAt)
             }
-            val path=File(context.noBackupFilesDir,"tasks.db").absolutePath
-            val reopened=Room.databaseBuilder(context,TaskDatabase::class.java,path).build()
+            val reopened = TaskStorage.open(context)
             try {
                 val db=reopened.openHelper.readableDatabase
                 db.query("SELECT COUNT(*) FROM task_schedule_edits WHERE rootId=?",arrayOf(root)).use {
@@ -332,7 +1128,7 @@ class TaskPersistenceTest {
         val launcher = ComferRepository.snapshot(context)
         val item = TaskItem(id = "persist", listId = "tasks", title = "Survives reopen", notes = "https://example.com", starred = true)
         TaskStore.change(context) { it.saveTask(item) }
-        val reopened = Room.databaseBuilder(context, TaskDatabase::class.java, File(context.noBackupFilesDir, "tasks.db").absolutePath).build()
+        val reopened = TaskStorage.open(context)
         try { assertEquals("Survives reopen", reopened.dao().tasks().single().title); assertTrue(reopened.dao().tasks().single().starred) } finally { reopened.close() }
         assertEquals(launcher, ComferRepository.snapshot(context))
         assertTrue(File(context.noBackupFilesDir, "tasks.db").isFile)
@@ -473,7 +1269,7 @@ class TaskPersistenceTest {
             db.execSQL("INSERT INTO task_preferences VALUES (1,'tasks',540,1,1,'today',0,'manual',12)")
             db.version = 1
         }
-        val migrated = Room.databaseBuilder(context, TaskDatabase::class.java, file.absolutePath).addMigrations(TaskDatabase.MIGRATION_1_2, TaskDatabase.MIGRATION_2_3, TaskDatabase.MIGRATION_3_4, TaskDatabase.MIGRATION_4_5, TaskDatabase.MIGRATION_5_6, TaskDatabase.MIGRATION_6_7, TaskDatabase.MIGRATION_7_8, TaskDatabase.MIGRATION_8_9).build()
+        val migrated = Room.databaseBuilder(context, TaskDatabase::class.java, file.absolutePath).addMigrations(TaskDatabase.MIGRATION_1_2, TaskDatabase.MIGRATION_2_3, TaskDatabase.MIGRATION_3_4, TaskDatabase.MIGRATION_4_5, TaskDatabase.MIGRATION_5_6, TaskDatabase.MIGRATION_6_7, TaskDatabase.MIGRATION_7_8, TaskDatabase.MIGRATION_8_9, TaskDatabase.MIGRATION_9_10, TaskDatabase.MIGRATION_10_11).build()
         try {
             assertEquals("Keep this list", migrated.dao().lists().single().name)
             assertEquals(12L, migrated.dao().preferences()!!.revision)
@@ -497,7 +1293,7 @@ class TaskPersistenceTest {
             db.execSQL("INSERT INTO task_preferences VALUES (1,'tasks',615,1,0,'today',0,'manual',42,1)")
             db.version = 2
         }
-        val migrated = Room.databaseBuilder(context, TaskDatabase::class.java, file.absolutePath).addMigrations(TaskDatabase.MIGRATION_2_3, TaskDatabase.MIGRATION_3_4, TaskDatabase.MIGRATION_4_5, TaskDatabase.MIGRATION_5_6, TaskDatabase.MIGRATION_6_7, TaskDatabase.MIGRATION_7_8, TaskDatabase.MIGRATION_8_9).build()
+        val migrated = Room.databaseBuilder(context, TaskDatabase::class.java, file.absolutePath).addMigrations(TaskDatabase.MIGRATION_2_3, TaskDatabase.MIGRATION_3_4, TaskDatabase.MIGRATION_4_5, TaskDatabase.MIGRATION_5_6, TaskDatabase.MIGRATION_6_7, TaskDatabase.MIGRATION_7_8, TaskDatabase.MIGRATION_8_9, TaskDatabase.MIGRATION_9_10, TaskDatabase.MIGRATION_10_11).build()
         try {
             assertEquals("Retained", migrated.dao().lists().single().name)
             val prefs = migrated.dao().preferences()!!
@@ -521,7 +1317,7 @@ class TaskPersistenceTest {
             db.execSQL("INSERT INTO task_preferences VALUES (1,'tasks',615,1,0,'today',0,'manual',42,1,1,1)")
             db.version = 3
         }
-        val migrated = Room.databaseBuilder(context, TaskDatabase::class.java, file.absolutePath).addMigrations(TaskDatabase.MIGRATION_3_4, TaskDatabase.MIGRATION_4_5, TaskDatabase.MIGRATION_5_6, TaskDatabase.MIGRATION_6_7, TaskDatabase.MIGRATION_7_8, TaskDatabase.MIGRATION_8_9).build()
+        val migrated = Room.databaseBuilder(context, TaskDatabase::class.java, file.absolutePath).addMigrations(TaskDatabase.MIGRATION_3_4, TaskDatabase.MIGRATION_4_5, TaskDatabase.MIGRATION_5_6, TaskDatabase.MIGRATION_6_7, TaskDatabase.MIGRATION_7_8, TaskDatabase.MIGRATION_8_9, TaskDatabase.MIGRATION_9_10, TaskDatabase.MIGRATION_10_11).build()
         try {
             assertEquals("Retained", migrated.dao().lists().single().name)
             val prefs = migrated.dao().preferences()!!
@@ -550,7 +1346,7 @@ class TaskPersistenceTest {
             old.version=8
         }
         val db=Room.databaseBuilder(context,TaskDatabase::class.java,file.absolutePath)
-            .addMigrations(TaskDatabase.MIGRATION_8_9).build()
+            .addMigrations(TaskDatabase.MIGRATION_8_9, TaskDatabase.MIGRATION_9_10, TaskDatabase.MIGRATION_10_11).build()
         try {
             val old=requireNotNull(db.dao().scheduleEdit("root"))
             assertEquals(mutation,old.mutation)
@@ -579,10 +1375,14 @@ class TaskPersistenceTest {
             old.version=4
         }
         val migrated=Room.databaseBuilder(context,TaskDatabase::class.java,file.absolutePath)
-            .addMigrations(TaskDatabase.MIGRATION_4_5,TaskDatabase.MIGRATION_5_6,TaskDatabase.MIGRATION_6_7, TaskDatabase.MIGRATION_7_8, TaskDatabase.MIGRATION_8_9).build()
+            .addMigrations(TaskDatabase.MIGRATION_4_5,TaskDatabase.MIGRATION_5_6,TaskDatabase.MIGRATION_6_7, TaskDatabase.MIGRATION_7_8, TaskDatabase.MIGRATION_8_9, TaskDatabase.MIGRATION_9_10, TaskDatabase.MIGRATION_10_11).build()
         try {
             val dao=migrated.dao()
             assertEquals("date",dao.preferences()?.sort)
+            val original = dao.lists().single()
+            assertEquals("Existing list", original.name)
+            assertNull(original.renameMicros)
+            assertNull(original.renameId)
             val task=dao.tasks().single()
             assertEquals("Existing task",task.title)
             assertEquals(5,task.position)

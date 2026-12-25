@@ -3,6 +3,7 @@ package com.jeerovan.comfer
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -15,7 +16,11 @@ import androidx.test.filters.SdkSuppress
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import com.jeerovan.comfer.notifications.*
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import org.junit.*
@@ -223,6 +228,80 @@ class NotificationListenerIntegrationTest {
     }
 
     @Test @SdkSuppress(minSdkVersion = 26)
+    fun progressRefreshKeepsCurrentArtworkAndNeighborVisible() {
+        val manager = context.getSystemService(android.app.NotificationManager::class.java)
+        val channel = "progress-artwork-${System.nanoTime()}"
+        val id = 70422
+        val loading = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val delayLoads = java.util.concurrent.atomic.AtomicBoolean()
+        val guarded = object : android.content.ContextWrapper(context) {
+            override fun getTheme(): android.content.res.Resources.Theme {
+                if (delayLoads.get() && android.os.Looper.myLooper() != android.os.Looper.getMainLooper() &&
+                    Thread.currentThread().stackTrace.any { it.className == "android.graphics.drawable.Icon" &&
+                        it.methodName == "loadDrawableInner" }) {
+                    loading.countDown()
+                    check(release.await(15, TimeUnit.SECONDS))
+                }
+                return super.getTheme()
+            }
+        }
+        fun frame(): List<IntArray> {
+            val pixels = compose.onNodeWithTag("progress-row").captureToImage().toPixelMap()
+            val slot = with(compose.density) { 56.dp.roundToPx() }
+            return (0..1).map { i ->
+                val start = (pixels.width - 2 * slot) / 2 + i * slot
+                IntArray(slot * pixels.height) { pixels[start + it % slot, it / slot].toArgb() }
+            }
+        }
+        fun painted(slot: IntArray) = slot.count { it != android.graphics.Color.MAGENTA } > 100
+        fun progress(value: Int, icon: Int) {
+            manager.notify(id, android.app.Notification.Builder(context, channel)
+                .setSmallIcon(icon).setContentTitle(channel).setOngoing(true)
+                .setProgress(100, value, false).build())
+        }
+        manager.createNotificationChannel(android.app.NotificationChannel(channel, channel,
+            android.app.NotificationManager.IMPORTANCE_LOW))
+        try {
+            post("mail", 70423)
+            await { fixtures().any { it.app.endsWith(".mail") } }
+            val mail = fixtures().first { it.app.endsWith(".mail") }
+            progress(10, R.drawable.notification_task_complete_24)
+            val snapshot = MyNotificationListenerService.snapshot
+            await { snapshot.value.items.any { it.title == channel } }
+            val download = snapshot.value.items.first { it.title == channel }
+            runBlocking { NotificationPreferences.update { it.copy(pinned = setOf(mail.appId, download.appId)) } }
+            compose.setContent { MaterialTheme {
+                androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalContext provides guarded) {
+                    androidx.compose.foundation.layout.Box {
+                        NotificationHomeEntry(48.dp, true, color = Color.White, maxVisibleIcons = 2,
+                            // Two 56 dp slots plus row padding, independent of any other live apps.
+                            modifier = androidx.compose.ui.Modifier.width(120.dp).background(Color.Magenta).testTag("progress-row"))
+                    }
+                }
+            } }
+            compose.waitUntil(8_000) { frame().all(::painted) }
+            val before = frame()
+            delayLoads.set(true)
+            progress(50, R.drawable.outline_notifications_unread_24)
+            await { snapshot.value.items.any { it.key == download.key && it.progress == 50 } }
+            compose.waitUntil(5_000) { loading.count == 0L }
+            val during = frame()
+            assertEquals("Both icons must stay painted during a progress update", 2, during.count(::painted))
+            before.indices.forEach { assertArrayEquals("Slot $it changed while loading", before[it], during[it]) }
+            release.countDown()
+            compose.waitUntil(8_000) {
+                val after = frame()
+                after.all(::painted) && before.indices.count { !before[it].contentEquals(after[it]) } == 1
+            }
+        } finally {
+            release.countDown()
+            manager.cancel(id)
+            manager.deleteNotificationChannel(channel)
+        }
+    }
+
+    @Test @SdkSuppress(minSdkVersion = 26)
     fun groupedHomeRowKeepsChildArtworkWhenNewerSummaryArrives() {
         val manager = context.getSystemService(android.app.NotificationManager::class.java)
         val channel = "group-artwork-${System.nanoTime()}"
@@ -287,6 +366,149 @@ class NotificationListenerIntegrationTest {
         }
     }
 
+    @Test fun badgeConsumerSkipsContentUpdatesAndKeepsTheLastChild() {
+        val mail = "com.jeerovan.fixtures.mail"
+        val chat = "com.jeerovan.fixtures.chat"
+        val live = MyNotificationListenerService.activeNotifications
+        var access by mutableStateOf(true)
+        var packages = emptyList<String>()
+        var commits = 0
+        compose.setContent {
+            val badges = rememberNotificationBadgePackages(access)
+            androidx.compose.runtime.SideEffect {
+                packages = badges
+                commits++
+            }
+        }
+        fun waitForApps(vararg expected: String) {
+            compose.waitUntil(8_000) {
+                packages.filter { it == mail || it == chat }.toSet() == expected.toSet()
+            }
+        }
+        post("mail", 1)
+        waitForApps(mail)
+        post("chat", 1)
+        waitForApps(mail, chat)
+        val before = compose.runOnIdle { commits }
+        repeat(3) { revision ->
+            val prior = live.value.first { it.packageName == mail }
+            post("mail", 1, "--es title Revision$revision")
+            await { live.value.any { it.key == prior.key && it !== prior } }
+            compose.waitForIdle()
+        }
+        compose.runOnIdle {
+            assertEquals("Payload-only updates recomposed the badge consumer", before, commits)
+        }
+
+        post("mail", 2)
+        await { live.value.count { it.packageName == mail } >= 2 }
+        post("mail", 1, "--es operation remove")
+        await { live.value.count { it.packageName == mail } == 1 }
+        compose.runOnIdle {
+            assertEquals("Child count changed the parent badge", before, commits)
+            assertTrue(mail in packages)
+            access = false
+        }
+        compose.waitUntil(8_000) { packages.isEmpty() }
+        post("mail", 2, "--es operation remove")
+        await { live.value.none { it.packageName == mail } }
+        compose.runOnIdle { access = true }
+        waitForApps(chat)
+        post("chat", 1, "--es operation remove")
+        waitForApps()
+    }
+
+    @Test fun replacementCallbackInvalidatesAPendingDismissalBeforeParsing() = runBlocking {
+        post("mail", 123, "--es title PendingDismiss")
+        await { fixtures().any { it.title == "PendingDismiss" } }
+        val item = fixtures().single { it.title == "PendingDismiss" }
+        val session = MyNotificationListenerService.snapshot.value.sessionId
+        val service = MyNotificationListenerService::class.java.getDeclaredField("connectedService")
+            .apply { isAccessible = true }.get(null) as MyNotificationListenerService
+        val replacement = service.getActiveNotifications(arrayOf(item.key)).single().clone()
+        val release = CountDownLatch(1)
+        // Deliver the callback before Main can resume the read. Keep the old revision in
+        // the ledger until the action returns, as with a pending slow notification update.
+        replacement.notification.extras.putCharSequence(android.app.Notification.EXTRA_TITLE,
+            object : CharSequence by "Replacement" {
+                override fun toString(): String {
+                    check(release.await(10, TimeUnit.SECONDS))
+                    return "Replacement"
+                }
+            })
+        try {
+            val outcome = withContext(Dispatchers.Main) {
+                val pending = async(start = CoroutineStart.UNDISPATCHED) {
+                    MyNotificationListenerService.act(item.key, item.revision, "dismiss", session)
+                }
+                assertFalse("Notification validation must yield Main", pending.isCompleted)
+                service.onNotificationPosted(replacement)
+                pending.await()
+            }
+            assertEquals("changed", outcome)
+            assertTrue(service.getActiveNotifications(arrayOf(item.key)).isNotEmpty())
+        } finally {
+            release.countDown()
+        }
+        post("mail", 123, "--es title UpdatedDismiss")
+        await { fixtures().any { it.title == "UpdatedDismiss" } }
+        val fresh = fixtures().single { it.title == "UpdatedDismiss" }
+        assertEquals("requested", MyNotificationListenerService.act(fresh.key, fresh.revision, "dismiss", session))
+        await { fixtures().none { it.key == item.key } }
+    }
+
+    @Test @SdkSuppress(minSdkVersion = 26)
+    fun cancellingTheCallerDuringValidationSkipsTheSnooze() = runBlocking {
+        post("chat", 124, "--es title PendingSnooze")
+        await { fixtures().any { it.title == "PendingSnooze" } }
+        val item = fixtures().single { it.title == "PendingSnooze" }
+        val session = MyNotificationListenerService.snapshot.value.sessionId
+        withContext(Dispatchers.Main) {
+            val pending = async(start = CoroutineStart.UNDISPATCHED) {
+                MyNotificationListenerService.act(item.key, item.revision, "snooze", session)
+            }
+            assertFalse("Snooze must yield during validation", pending.isCompleted)
+            pending.cancel()
+            pending.join()
+            assertTrue(pending.isCancelled)
+        }
+        assertEquals("requested", MyNotificationListenerService.act(item.key, item.revision, "dismiss", session))
+        await { fixtures().none { it.key == item.key } }
+    }
+
+    @Test @SdkSuppress(minSdkVersion = 26)
+    fun emptyMiuiServicePostStaysInAndroidButOutOfTheLiveInbox() {
+        val service = MyNotificationListenerService::class.java.getDeclaredField("connectedService")
+            .apply { isAccessible = true }.get(null) as MyNotificationListenerService
+        val marker = service.activeNotifications.firstOrNull {
+            it.packageName == "com.miui.notification" && it.id == 1 && it.tag == null &&
+                it.notification.channelId == "notification_center" && it.isOngoing &&
+                it.notification.contentIntent == null && it.notification.extras.keySet().all { key ->
+                    key == "android.appInfo" || key == "android.reduced.images"
+                }
+        }
+        Assume.assumeNotNull(marker)
+        val key = requireNotNull(marker).key
+        post("mail", 128, "--es kind empty")
+        await { fixtures().any { it.app.endsWith(".mail") && !it.previewAvailable } }
+        val blank = fixtures().single { it.app.endsWith(".mail") }
+        fun checkRows() {
+            val items = MyNotificationListenerService.snapshot.value.items
+            assertTrue("Android still owns the service notification", service.getActiveNotifications(arrayOf(key)).isNotEmpty())
+            assertFalse("MIUI service placeholder leaked into the inbox", items.any { it.key == key })
+            assertFalse(MyNotificationListenerService.activeNotifications.value.any { it.key == key })
+            assertTrue(items.any { it.key == blank.key })
+            assertTrue(MyNotificationListenerService.activeNotifications.value.any { it.key == blank.key })
+        }
+        checkRows()
+        post("mail", 128, "--es title VisibleUpdate")
+        await { fixtures().any { it.key == blank.key && it.title == "VisibleUpdate" } }
+        checkRows()
+        post("mail", 128, "--es operation remove")
+        await { fixtures().none { it.key == blank.key } }
+        assertFalse(MyNotificationListenerService.snapshot.value.items.any { it.key == key })
+    }
+
     @Test fun groupsAcrossAppsUpdatesAndDismissal() = runBlocking {
         post("mail", 1, "--es group mail --es title First")
         post("mail", 2, "--es group mail --es title Second")
@@ -322,6 +544,42 @@ class NotificationListenerIntegrationTest {
         assertFalse(context.getSharedPreferences("notification_configuration", 0).getString("config", "")!!.contains("PrivateSentinel"))
     }
 
+    @Test @SdkSuppress(minSdkVersion = 26)
+    fun homeStateReleasesFullNotificationAfterReconciliation() {
+        val manager = context.getSystemService(android.app.NotificationManager::class.java)
+        val channel = "retention-test"
+        val id = 70419
+        val title = "Retention${System.nanoTime()}"
+        manager.createNotificationChannel(android.app.NotificationChannel(
+            channel, "Retention test", android.app.NotificationManager.IMPORTANCE_LOW
+        ))
+        try {
+            val extras = android.os.Bundle().apply { putByteArray("unused", ByteArray(96 * 1024)) }
+            manager.notify(id, android.app.Notification.Builder(context, channel)
+                .setContentTitle(title)
+                .setSmallIcon(android.R.drawable.ic_dialog_email)
+                .setCustomContentView(android.widget.RemoteViews("android", android.R.layout.simple_list_item_1))
+                .addExtras(extras)
+                .build())
+            await { MyNotificationListenerService.snapshot.value.items.any { it.title == title } }
+            val item = MyNotificationListenerService.snapshot.value.items.first { it.title == title }
+            await { MyNotificationListenerService.activeNotifications.value.any { it.key == item.key } }
+            val retained = MyNotificationListenerService.activeNotifications.value.single { it.key == item.key }
+            assertEquals(context.packageName, retained.packageName)
+            assertNotNull(retained.smallIcon)
+            assertFalse("Home should not retain Android's entire notification payload",
+                android.service.notification.StatusBarNotification::class.java.isInstance(retained))
+            assertFalse("An icon entry must not wrap the original payload",
+                retained.javaClass.declaredFields.any {
+                    it.type == android.service.notification.StatusBarNotification::class.java ||
+                        it.type == android.app.Notification::class.java
+                })
+        } finally {
+            manager.cancel(id)
+            manager.deleteNotificationChannel(channel)
+        }
+    }
+
     @Test fun burstReconcilesToLatestRecordAndAccessLossClearsLiveData() {
         post("chat", 9, "--ei updates 100 --es title Burst")
         await { fixtures().any { it.title == "Burst" } }
@@ -352,7 +610,9 @@ class NotificationListenerIntegrationTest {
         await { fixtures().any { it.title == "Burst" } }
         val previous = fixtures().first { it.title == "Burst" }
         val session = MyNotificationListenerService.snapshot.value.sessionId
-        val delayed = MyNotificationListenerService.activeNotifications.value.first { it.key == previous.key }.clone()
+        val service = MyNotificationListenerService::class.java.getDeclaredField("connectedService")
+            .apply { isAccessible = true }.get(null) as MyNotificationListenerService
+        val delayed = service.getActiveNotifications(arrayOf(previous.key)).single().clone()
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
         // Android parcels real notification text. Deliver a controlled slow read at the
@@ -365,8 +625,6 @@ class NotificationListenerIntegrationTest {
                     return "Delayed"
                 }
             })
-        val service = MyNotificationListenerService::class.java.getDeclaredField("connectedService")
-            .apply { isAccessible = true }.get(null) as MyNotificationListenerService
         val component = "${context.packageName}/com.jeerovan.comfer.MyNotificationListenerService"
         try {
             instrumentation.runOnMainSync { service.onNotificationPosted(delayed) }
@@ -385,6 +643,100 @@ class NotificationListenerIntegrationTest {
         await { MyNotificationListenerService.snapshot.value.sessionId != session && fixtures().any { it.key == previous.key } }
         assertEquals("Burst", fixtures().single { it.key == previous.key }.title)
         assertEquals("unavailable", runBlocking { MyNotificationListenerService.act(previous.key, previous.revision, "dismiss", session) })
+    }
+
+    @androidx.annotation.RequiresApi(26)
+    private suspend fun monitorFallback(app: String, onLaunch: () -> Unit, checkOutcome: suspend () -> Unit) {
+        val launches = java.util.concurrent.atomic.AtomicInteger()
+        val monitor = object : android.app.Instrumentation.ActivityMonitor() {
+            override fun onStartActivity(intent: android.content.Intent): android.app.Instrumentation.ActivityResult? {
+                if (intent.component?.packageName == app) {
+                    launches.incrementAndGet()
+                    onLaunch()
+                }
+                return null
+            }
+        }
+        instrumentation.addMonitor(monitor)
+        try {
+            checkOutcome()
+            assertEquals("Fallback should launch exactly once", 1, launches.get())
+        } finally {
+            instrumentation.removeMonitor(monitor)
+            if (launches.get() > 0) shell("input keyevent 4")
+        }
+    }
+
+    @Test @SdkSuppress(minSdkVersion = 26)
+    fun expiredOpenLeavesMainResponsiveDuringFallbackLaunch() = runBlocking {
+        post("mail", 125, "--es kind expired --es title PendingFallback")
+        await { fixtures().any { it.title == "PendingFallback" } }
+        val item = fixtures().single { it.title == "PendingFallback" }
+        val responsive = java.util.concurrent.atomic.AtomicBoolean()
+        monitorFallback(item.app, onLaunch = {
+            // Hold the real launch at the framework boundary until Main handles another
+            // message, capped at one second.
+            val heartbeat = CountDownLatch(1)
+            android.os.Handler(android.os.Looper.getMainLooper()).post { heartbeat.countDown() }
+            responsive.set(heartbeat.await(1, TimeUnit.SECONDS))
+        }) {
+            assertEquals("app_open_requested", MyNotificationListenerService.act(item.key, item.revision, "open", MyNotificationListenerService.snapshot.value.sessionId))
+            await { fixtures().none { it.key == item.key } }
+            assertTrue("Main stalled during fallback launch", responsive.get())
+        }
+    }
+
+    @Test @SdkSuppress(minSdkVersion = 26)
+    fun callerCancellationAfterFallbackStartsStillDismissesOnce() = runBlocking {
+        post("mail", 126, "--es kind expired --es title CommittedFallback")
+        await { fixtures().any { it.title == "CommittedFallback" } }
+        val item = fixtures().single { it.title == "CommittedFallback" }
+        val session = MyNotificationListenerService.snapshot.value.sessionId
+        val request = async(start = CoroutineStart.LAZY) {
+            MyNotificationListenerService.act(item.key, item.revision, "open", session)
+        }
+        monitorFallback(item.app, onLaunch = { request.cancel() }) {
+            request.join()
+            assertTrue(request.isCancelled)
+            await { fixtures().none { it.key == item.key } }
+        }
+    }
+
+    @Test @SdkSuppress(minSdkVersion = 27)
+    fun disconnectDuringFallbackDoesNotWaitForLaunchOrDismissOnRebind() = runBlocking {
+        post("mail", 127, "--es kind expired --es title DisconnectFallback")
+        await { fixtures().any { it.title == "DisconnectFallback" } }
+        val item = fixtures().single { it.title == "DisconnectFallback" }
+        val session = MyNotificationListenerService.snapshot.value.sessionId
+        val component = "${context.packageName}/com.jeerovan.comfer.MyNotificationListenerService"
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        try {
+            monitorFallback(item.app, onLaunch = {
+                entered.countDown()
+                check(release.await(10, TimeUnit.SECONDS))
+            }) {
+                val request = async(Dispatchers.Default) {
+                    MyNotificationListenerService.act(item.key, item.revision, "open", session)
+                }
+                try {
+                    assertTrue(entered.await(5, TimeUnit.SECONDS))
+                    shell("cmd notification disallow_listener $component")
+                    kotlinx.coroutines.withTimeout(3_000) {
+                        while (MyNotificationListenerService.snapshot.value.items.isNotEmpty()) kotlinx.coroutines.delay(20)
+                    }
+                    assertFalse(request.isCompleted)
+                    assertTrue(MyNotificationListenerService.activeNotifications.value.isEmpty())
+                } finally {
+                    release.countDown()
+                }
+                assertEquals("opened_dismiss_failed", request.await())
+            }
+        } finally {
+            shell("cmd notification allow_listener $component")
+        }
+        await { MyNotificationListenerService.snapshot.value.sessionId != session && fixtures().any { it.key == item.key } }
+        assertEquals("unavailable", MyNotificationListenerService.act(item.key, item.revision, "dismiss", session))
     }
 
     @Test fun expiredOpenFallsBackToAppThenDismissesNotification() = runBlocking {
@@ -413,6 +765,39 @@ class NotificationListenerIntegrationTest {
             Unit
         } finally {
             NotificationHistory.refresh()
+            NotificationHistory.records.value.filter { it.title == title }.forEach { NotificationHistory.delete(it.id) }
+        }
+    }
+
+    @Test fun savedCopyOpensFixtureAndRemainsAfterReturn() = runBlocking {
+        NotificationHistory.initialize(context)
+        val title = "SavedLaunch${System.nanoTime()}"
+        NotificationPreferences.update { it.copy(historyEnabled = true, historySince = System.currentTimeMillis(), chronological = true, historyExcludedApps = emptySet()) }
+        fun fixtureVisible() = shell("dumpsys activity activities").lineSequence().any {
+            ("mResumedActivity:" in it || "topResumedActivity=" in it) &&
+                "com.jeerovan.fixtures.mail/" in it && "FixtureActivity" in it
+        }
+        try {
+            post("mail", 49, "--es title $title --es text SavedBody")
+            await { fixtures().any { it.title == title } && NotificationHistory.records.value.any { it.title == title } }
+            val copy = NotificationHistory.records.value.first { it.title == title }
+            post("mail", 49, "--es operation clear")
+            await { fixtures().none { it.title == title } }
+            androidx.test.core.app.ActivityScenario.launch(NotificationInboxActivity::class.java).use {
+                compose.onNodeWithTag("saved-tab").performClick()
+                val tag = "saved-copy:${copy.id}"
+                val list = compose.onNodeWithTag("notification-inbox-list")
+                list.performScrollToNode(hasTestTag(tag))
+                compose.onNodeWithTag(tag).performClick()
+                compose.waitUntil(15_000) { fixtureVisible() }
+                shell("input keyevent 4")
+                compose.waitUntil(10_000) { compose.onAllNodesWithTag("saved-tab").fetchSemanticsNodes().isNotEmpty() }
+                list.performScrollToNode(hasTestTag(tag))
+                compose.onNodeWithTag(tag).assertIsDisplayed().assertIsEnabled()
+                assertTrue(NotificationHistory.records.value.contains(copy))
+            }
+        } finally {
+            if (fixtureVisible()) shell("input keyevent 4")
             NotificationHistory.records.value.filter { it.title == title }.forEach { NotificationHistory.delete(it.id) }
         }
     }
@@ -575,6 +960,7 @@ class NotificationListenerIntegrationTest {
         compose.setContent { MaterialTheme { NotificationInbox(onBack = {}, initialApp = appId) } }
         val header = "app-header:$appId"
         compose.onNodeWithTag("notification-inbox-list").performScrollToNode(hasTestTag(header))
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Fixture Mail").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Fixture Mail").assertIsDisplayed()
         compose.onNodeWithText("Collapse").assertDoesNotExist()
         compose.onNodeWithContentDescription("Collapse", useUnmergedTree = true).assertExists()

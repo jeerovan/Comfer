@@ -107,7 +107,7 @@ class SpatialSceneTest {
                         val canvas = Canvas(result)
                         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
                         for (layer in scene.layers) canvas.drawBitmapMesh(layer.bitmap, layer.mesh.columns, layer.mesh.rows,
-                            layer.mesh.project(240f, 320f, layer.bitmap.width, layer.bitmap.height, tilt, -tilt, 0.08f, -0.08f), 0, null, 0, paint)
+                            layer.mesh.project(240f, 320f, layer.bitmap.width, layer.bitmap.height, tilt, -tilt, 0.08f to -0.08f), 0, null, 0, paint)
                         return result
                     }
                     val a = render(localScene); val b = render(cloudScene)

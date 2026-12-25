@@ -461,4 +461,6 @@
     <string name="tasks_reorder_hint">ចុច​លើ​ភារកិច្ច​មួយ ហើយ​អូស​វា​ដើម្បី​រៀបចំ​វា​ឡើងវិញ   ។</string>
     <string name="tasks_list_hint">ចុច​ឈ្មោះ​បញ្ជី​ភារកិច្ច​ដើម្បី​ប្ដូរ​ឈ្មោះ ឬ​លុប​បញ្ជី   ។</string>
     <string name="module_purple">ពណ៌ស្វាយ</string>
+    <string name="tasks_open_failed">មិនអាចបើកកិច្ចការបានទេ។ សូមដោះសោទូរសព្ទ ហើយពិនិត្យមើលទំហំទំនេរ។ កិច្ចការដែលបានរក្សាទុកមិនត្រូវបានកំណត់ឡើងវិញទេ។</string>
+    <string name="tasks_component_unavailable">សមាសភាគដែលត្រូវការសម្រាប់កិច្ចការមិនអាចប្រើបានទេ។ សូមពិនិត្យមើលថាតើមានកំណែអាប់ដេតសម្រាប់ Comfer នៅលើ Google Play ដែរឬទេ។ កុំលុបទិន្នន័យកម្មវិធី។</string>
 </resources>

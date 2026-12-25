@@ -343,4 +343,9 @@
     <string name="guide_last_refresh_label">Son başarılı güncelleme</string>
     <string name="weather_enable_location">Konumu aç</string>
     <string name="weather_location_unavailable">Konum kullanılamıyor</string>
+    <string name="notification_access_prompt_title">Hiçbir bildirimi kaçırmayın</string>
+    <string name="notification_access_prompt_body">Ana ekranda bildirimleri ve uygulama rozetlerini görmek, bildirimleri gelen kutunuzdan yönetmek için Comfer’ın bildirimlerinizi okumasına izin verin. Android ayarlarında Comfer’ı seçip bildirim erişimini açın.</string>
+    <string name="notification_access_enable">Erişimi etkinleştir</string>
+    <string name="notification_access_later">Belki daha sonra</string>
+    <string name="weather_setup_body">Ana ekranda güncel sıcaklığı görün. Comfer, Open-Meteo’dan yerel hava durumu bilgilerini almak için yaklaşık konumunuzu kullanır.</string>
 </resources>

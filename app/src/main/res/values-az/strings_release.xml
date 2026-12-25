@@ -343,4 +343,9 @@
     <string name="backup_error_access">Bağlantı dayandırıldı. Fayl ya da qovluğu yenidən seçin və çıxışa icazə verin.</string>
     <string name="weather_enable_location">Məkanı aktiv et</string>
     <string name="weather_location_unavailable">Məkan əlçatan deyil</string>
+    <string name="notification_access_prompt_title">Heç bir bildirişi qaçırmayın</string>
+    <string name="notification_access_prompt_body">Bildirişləri əsas ekranda və tətbiq nişanlarında göstərmək və gələnlər qutusunda idarə etmək üçün Comfer-ə onları oxumağa icazə verin. Android ayarlarında Comfer-i seçib bildirişlərə girişi aktiv edin.</string>
+    <string name="notification_access_enable">Girişi aktiv et</string>
+    <string name="notification_access_later">Bəlkə sonra</string>
+    <string name="weather_setup_body">Cari temperaturu əsas ekranda görün. Comfer yerli hava məlumatlarını Open-Meteo xidmətindən almaq üçün təxmini məkanınızdan istifadə edir.</string>
 </resources>

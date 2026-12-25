@@ -17,6 +17,8 @@
     <string name="close">关闭</string>
     <string name="applications">应用</string>
     <string name="contacts">联系人</string>
+    <string name="contacts_empty">暂无联系人</string>
+    <string name="contacts_unavailable">通讯录不可用</string>
     <string name="search">搜索</string>
 
     <string name="requires_contact_permission">
@@ -317,6 +319,7 @@
     <string name="show_hide_status_bar">显示/隐藏状态栏</string>
     <string name="more_from_jeerovan">Jeerovan 的更多应用</string>
     <string name="parcel_party_subtitle">你喜欢解谜吗？</string>
+    <string name="panic_rush_subtitle">你能在独轮车上保持平衡吗？</string>
     <string name="fife_subtitle">加密云存储</string>
     <string name="scroll_speed">滚动速度</string>
     <string name="title_glass_effect">玻璃效果</string>

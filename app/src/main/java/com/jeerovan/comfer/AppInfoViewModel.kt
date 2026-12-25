@@ -24,8 +24,6 @@ import androidx.core.graphics.get
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.palette.graphics.Palette
-import androidx.room.withTransaction
-import com.jeerovan.comfer.data.ComferDatabase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
@@ -108,6 +106,7 @@ data class WallpaperThemeColors(
     val textFg: Int,
     val textBg: Int,
     val glassTint: Int? = null,
+    val widgetBackdrop: Int? = null,
 )
 data class AppInfo(
     val background: Drawable?,
@@ -131,6 +130,9 @@ private data class LegacyIconAnalysis(
 // dispatched off main. Keep resource acquisition serial; bitmap processing below
 // remains parallel on iconProcessingDispatcher.
 private val packageManagerDispatcher = Dispatchers.IO.limitedParallelism(1)
+// Cache hits still stat APKs and may read labels from SQLite. Don't queue those
+// lookups behind CPU work or occupy CPU permits during blocking file reads.
+private val iconLookupDispatcher = Dispatchers.IO.limitedParallelism(2)
 private val iconProcessingDispatcher = Dispatchers.Default.limitedParallelism(2)
 // Cap complete icon jobs as well as CPU dispatcher parallelism. Resource reads
 // switch to the serialized package-manager IO dispatcher above.
@@ -557,7 +559,8 @@ class AppInfoViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private suspend fun observeRefreshRequests() {
-        merge(packageChanges(), refreshRequests, RenderedIconCache.requests.map { Unit })
+        merge(packageChanges(), refreshRequests, RenderedIconCache.requests.map { Unit },
+            LauncherPlacementStore.changes.map { Unit })
             .collectLatest {
                 val generation = refreshGeneration.incrementAndGet()
                 // Cancel the old generation immediately, then coalesce callback
@@ -570,7 +573,9 @@ class AppInfoViewModel(application: Application) : AndroidViewModel(application)
                 PerformanceTrace.beginAsync(traceName, traceCookie)
                 try {
                     val epoch = RenderedIconCache.requests.value
-                    val ok = refreshAppLists(generation, inventoryRequest)
+                    val ok = RenderedIconCache.batchUsage(getApplication()) {
+                        refreshAppLists(generation, inventoryRequest)
+                    }
                     RenderedIconCache.finished(epoch, ok)
                 } finally {
                     PerformanceTrace.endAsync(traceName, traceCookie)
@@ -634,14 +639,15 @@ class AppInfoViewModel(application: Application) : AndroidViewModel(application)
             val context: Application = getApplication()
 
             // --- Stage 2: List Management (Quick/Primary/Rest) ---
+            if (reloadInventory) LauncherPlacementStore.refresh(context, allCurrentPackageNames)
             val savedQuickPackageNames = AppInfoManager.getAppPackageNames(context, AppInfoManager.QUICK_APPS_LIST_NAME)
             val savedPrimaryPackageNames = AppInfoManager.getAppPackageNames(context, AppInfoManager.PRIMARY_APPS_LIST_NAME)
             val finalQuickPackageNames: List<String>
             val finalPrimaryPackageNames: List<String>
 
-            if (!reloadInventory) {
-                // Theme/icon-only refresh: reuse cached LauncherApps inventory and
-                // persisted placement without repeating Binder queries or writes.
+            if (!reloadInventory || allCurrentPackageNames.isEmpty()) {
+                // An empty device scan cannot establish defaults or prove packages were removed.
+                // Theme-only refreshes also reuse the saved layout without writing it.
                 finalQuickPackageNames = savedQuickPackageNames.orEmpty()
                 finalPrimaryPackageNames = savedPrimaryPackageNames.orEmpty()
             } else {
@@ -650,9 +656,17 @@ class AppInfoViewModel(application: Application) : AndroidViewModel(application)
                     AppInfoManager.ALL_APPS_LIST_NAME
                 )
                 val savedAllPackageNames = savedInventory.orEmpty().toSet()
-                val isFirstLaunch = savedAllPackageNames.isEmpty()
+                val hasBaseline = savedAllPackageNames.isNotEmpty()
+                val rebuildingSavedLayout = !hasBaseline && (savedQuickPackageNames != null ||
+                    savedPrimaryPackageNames != null ||
+                    AppInfoManager.getAppPackageNames(context, AppInfoManager.REST_APPS_LIST_NAME) != null)
 
-                if (isFirstLaunch) {
+                if (rebuildingSavedLayout) {
+                    // These rows carry user intent, including an intentional empty list.
+                    // Rebuild only the device inventory. Other installed apps appear in Rest.
+                    finalQuickPackageNames = savedQuickPackageNames.orEmpty()
+                    finalPrimaryPackageNames = savedPrimaryPackageNames.orEmpty()
+                } else if (!hasBaseline) {
                     PreferenceManager.onFirstOpen(context)
                     val allStandardApps = filterStandardApps(allCurrentPackageNames).toList()
                     var eightStandardApps = allStandardApps.take(8)
@@ -706,6 +720,8 @@ class AppInfoViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
                 if (changedLists.isNotEmpty()) AppInfoManager.saveAppPackageLists(context, changedLists)
+                if (BuildConfig.COMFER_LAYOUT_SYNC && !hasBaseline && allCurrentPackageNames.isNotEmpty())
+                    (context.applicationContext as? ComferApp)?.requestPlacementSync()
                 inventoryRefreshTracker.markCompleted(inventoryRequest.version)
             }
 
@@ -734,7 +750,7 @@ class AppInfoViewModel(application: Application) : AndroidViewModel(application)
             fun appInfoJob(packageName: String): Deferred<AppInfo?> {
                 synchronized(appInfoJobs) {
                     appInfoJobs[packageName]?.let { return it }
-                    return async(iconProcessingDispatcher) {
+                    return async(iconLookupDispatcher) {
                         iconLoadSemaphore.withPermit {
                             allActivitiesMap[packageName]?.let { activityInfo ->
                                 val edge = style.edge(packageName in primaryPackages)
@@ -769,7 +785,7 @@ class AppInfoViewModel(application: Application) : AndroidViewModel(application)
 
             suspend fun mapPackagesToAppInfo(
                 packageNames: List<String>
-            ): List<AppInfo> = withContext(iconProcessingDispatcher) {
+            ): List<AppInfo> = withContext(iconLookupDispatcher) {
                 packageNames.distinct().map { packageName ->
                     async {
                         if (packageName.startsWith("folder_")) {
@@ -1044,7 +1060,7 @@ class AppInfoViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             placementMutex.withLock {
                 try {
-                    withContext(Dispatchers.IO) { save() }
+                    withContext(Dispatchers.IO) { LauncherPlacementStore.record(getApplication()) { save() } }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -1125,13 +1141,9 @@ class AppInfoViewModel(application: Application) : AndroidViewModel(application)
             AppInfoManager.REST_APPS_LIST_NAME to newRestApps,
         ).filter { (name, _) -> name == fromListName || name == toListName }
             .associate { (name, apps) -> name to apps.map { it.packageName } }
-        if (edit == null) {
-            AppInfoManager.saveAppPackageLists(context, changes)
-        } else {
-            ComferDatabase.get(context).withTransaction {
-                AppInfoManager.saveFolders(context, mapOf(edit.folder.id to edit.folder))
-                if (appsToMove.isNotEmpty()) AppInfoManager.saveAppPackageLists(context, changes)
-            }
+        LauncherPlacementStore.record(context) {
+            if (edit != null) AppInfoManager.saveFolders(context, mapOf(edit.folder.id to edit.folder))
+            if (appsToMove.isNotEmpty()) AppInfoManager.saveAppPackageLists(context, changes)
         }
         _uiState.update { current ->
             val placed = current.copy(quickApps = newQuickApps, primaryApps = newPrimaryApps, restApps = newRestApps)
@@ -1155,7 +1167,6 @@ class AppInfoViewModel(application: Application) : AndroidViewModel(application)
             val newFolder = FolderData(id = newFolderId, title = title, packages = emptyList())
             val savedFolders = AppInfoManager.getFolders(context).toMutableMap()
             savedFolders[newFolderId] = newFolder
-            AppInfoManager.saveFolders(context, savedFolders)
 
             val autoWallpapers = PreferenceManager.getAutoWallpapers(context)
             val monochrome = PreferenceManager.getMonochrome(context)
@@ -1176,6 +1187,11 @@ class AppInfoViewModel(application: Application) : AndroidViewModel(application)
                 shape)
             val primaryApps = _uiState.value.primaryApps.toMutableList()
             if(folderAppInfo != null){ primaryApps.add(0,folderAppInfo)}
+            LauncherPlacementStore.record(context) {
+                AppInfoManager.saveFolders(context, mapOf(newFolderId to newFolder))
+                AppInfoManager.saveAppPackageNames(context, AppInfoManager.PRIMARY_APPS_LIST_NAME,
+                    primaryApps.map { it.packageName })
+            }
             currentFolders[newFolderId] = emptyList()
             withContext(Dispatchers.Main) {
                 _uiState.update {
@@ -1186,10 +1202,7 @@ class AppInfoViewModel(application: Application) : AndroidViewModel(application)
                     )
                 }
             }
-            AppInfoManager.saveAppPackageNames(
-                getApplication(),
-                AppInfoManager.PRIMARY_APPS_LIST_NAME, primaryApps.map { it.packageName }
-            )
+
         }
     }
 
@@ -1202,7 +1215,9 @@ class AppInfoViewModel(application: Application) : AndroidViewModel(application)
             
             // 1. Update data
             updatedFolders[folderId] = folderData.copy(title = title)
-            AppInfoManager.saveFolders(context, updatedFolders)
+            LauncherPlacementStore.record(context) {
+                AppInfoManager.saveFolders(context, mapOf(folderId to updatedFolders.getValue(folderId)))
+            }
             
             withContext(Dispatchers.Main) {
                 _uiState.update { it.copy(folders = updatedFolders) }
@@ -1252,15 +1267,10 @@ class AppInfoViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
 
-            // 3. Persist list changes to disk safely in the IO thread
-            AppInfoManager.saveAppPackageNames(
-                context,
-                selectedList,
-                newList.map { it.packageName }
-            )
-
-            // Saving the remaining map only upserts rows; explicitly remove this folder.
-            AppInfoManager.deleteFolder(context, folderPackageName)
+            LauncherPlacementStore.record(context) {
+                AppInfoManager.saveAppPackageNames(context, selectedList, newList.map { it.packageName })
+                AppInfoManager.deleteFolder(context, folderPackageName)
+            }
         }
     }
 

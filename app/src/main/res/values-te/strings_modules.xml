@@ -461,4 +461,6 @@
     <string name="tasks_reorder_hint">ఒక పనిని పట్టుకొని, తరువాత దానిని తిరిగి క్రమబద్ధం చేయుటకు లాక్కునట్లు చేయుము.</string>
     <string name="tasks_list_hint">జాబితాను తిరిగినామకరణము చేయుటకు లేదా తొలగించుటకు కార్యము జాబితా పేరును క్లిక్ చేయుము.</string>
     <string name="module_purple">ఊదా</string>
+    <string name="tasks_open_failed">పనులను తెరవలేకపోయాం. ఫోన్‌ను అన్‌లాక్ చేసి ఖాళీ స్థలాన్ని తనిఖీ చేయండి. సేవ్ చేసిన పనులు రీసెట్ కాలేదు.</string>
+    <string name="tasks_component_unavailable">పనులకు అవసరమైన ఒక భాగం అందుబాటులో లేదు. Google Playలో Comfer అప్‌డేట్ ఉందో లేదో చూడండి. యాప్ డేటాను తొలగించవద్దు.</string>
 </resources>

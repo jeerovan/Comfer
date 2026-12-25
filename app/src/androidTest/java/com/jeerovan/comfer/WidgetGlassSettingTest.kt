@@ -45,13 +45,27 @@ class WidgetGlassSettingTest(private val direction: LayoutDirection, private val
             return ViewModelProvider(store,
                 ViewModelProvider.AndroidViewModelFactory(context.applicationContext as Application))[SettingsViewModel::class.java]
         }
-        try {
-            PreferenceManager.setBoolean(context, "widget_glass_effect", false)
-            PreferenceManager.setBoolean(context, "auto_wallpaper", automaticWallpaper)
-            PreferenceManager.setBoolean(context, "show_themed_text", true)
+        fun loadedModel(): SettingsViewModel {
             lateinit var model: SettingsViewModel
             compose.runOnUiThread { model = createModel() }
-            compose.waitUntil(10000) { !model.uiState.value.widgetGlassEffect }
+            // The initial state can match the defaults before persisted values have loaded.
+            compose.waitUntil(10000) { model.uiState.value.widgetIds.isNotEmpty() }
+            return model
+        }
+        try {
+            PreferenceManager.setBoolean(context, "auto_wallpaper", automaticWallpaper)
+            PreferenceManager.clear(context, "widget_glass_effect")
+            PreferenceManager.clear(context, "show_themed_text")
+            val fresh = loadedModel().uiState.value
+            assertTrue("Wallpaper colors default on", fresh.showThemedText)
+            assertTrue("Glass defaults on", fresh.widgetGlassEffect)
+            PreferenceManager.setBoolean(context, "show_themed_text", false)
+            val custom = loadedModel().uiState.value
+            assertFalse("Explicit wallpaper colors opt-out survives", custom.showThemedText)
+            assertTrue("Glass still defaults on independently", custom.widgetGlassEffect)
+            PreferenceManager.setBoolean(context, "widget_glass_effect", false)
+            PreferenceManager.setBoolean(context, "show_themed_text", true)
+            val model = loadedModel()
             val locale = Locale.forLanguageTag(if (direction == LayoutDirection.Rtl) "ar" else "en")
             val configuration = Configuration(context.resources.configuration).apply { setLocale(locale) }
             val localized = context.createConfigurationContext(configuration)
@@ -87,9 +101,8 @@ class WidgetGlassSettingTest(private val direction: LayoutDirection, private val
                 }
             }
             PreferenceManager.reload(context)
-            lateinit var restored: SettingsViewModel
-            compose.runOnUiThread { restored = createModel() }
-            compose.waitUntil(10000) { restored.uiState.value.showThemedText }
+            val restored = loadedModel()
+            assertTrue(restored.uiState.value.showThemedText)
             assertTrue(restored.uiState.value.widgetGlassEffect)
             compose.runOnUiThread { restored.setWidgetGlassEffect(false) }
             withTimeout(5000) {
@@ -98,8 +111,7 @@ class WidgetGlassSettingTest(private val direction: LayoutDirection, private val
                 }
             }
             PreferenceManager.reload(context)
-            compose.runOnUiThread { restored = createModel() }
-            compose.waitUntil(10000) { !restored.uiState.value.widgetGlassEffect }
+            assertFalse(loadedModel().uiState.value.widgetGlassEffect)
         } finally {
             compose.runOnUiThread { stores.forEach { it.clear() } }
             previous.forEach { (key, value) -> PreferenceManager.setString(context, key, value) }

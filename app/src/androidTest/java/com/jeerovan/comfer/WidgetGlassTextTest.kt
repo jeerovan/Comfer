@@ -31,6 +31,48 @@ class WidgetGlassTextTest(private val direction: LayoutDirection) {
         fun directions() = listOf(arrayOf(LayoutDirection.Ltr), arrayOf(LayoutDirection.Rtl))
     }
 
+    @Test fun clockLetsTheWallpaperShowThroughTheStrokesWhileKeepingTheEdges() {
+        var glass by mutableStateOf(false)
+        var photo by mutableStateOf(Color(0xffffee9b))
+        var curve by mutableStateOf(0f)
+        compose.setContent {
+            CompositionLocalProvider(LocalLayoutDirection provides direction) {
+                Box(Modifier.fillMaxSize().background(photo), contentAlignment = Alignment.Center) {
+                    Box(Modifier.testTag("digits")) {
+                        ClockText("88:88", 1, 74.sp, Color.Black, fontWeight = FontWeight.Bold,
+                            shadowColor = Color.White, glass = glass, glassBackground = Color.White, radius = curve)
+                    }
+                }
+            }
+        }
+        // The blue channel of the wallpaper changes by exactly 100. Only compare
+        // pixels fully inside the solid digits, away from antialiased boundaries.
+        fun frame(enabled: Boolean, background: Color): IntArray {
+            compose.runOnIdle { glass = enabled; photo = background }
+            val bitmap = capture("digits")
+            return IntArray(bitmap.width * bitmap.height).also {
+                bitmap.getPixels(it, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+                bitmap.recycle()
+            }
+        }
+        compose.waitForIdle()
+        for (radius in listOf(0f, 220f)) {
+            compose.runOnIdle { curve = radius }
+            val solid = frame(false, Color(0xffffee9b))
+            val warm = frame(true, Color(0xffffee9b))
+            val cool = frame(true, Color(0xff9beeff))
+            assertEquals(solid.size, warm.size)
+            assertEquals(warm.size, cool.size)
+            val interior = solid.indices.filter { solid[it] == android.graphics.Color.BLACK }
+            assertTrue("Solid strokes visible", interior.size > 100)
+            val through = interior.count { (cool[it] and 255) - (warm[it] and 255) in 14..21 }
+            val opaque = interior.count { kotlin.math.abs((cool[it] and 255) - (warm[it] and 255)) <= 4 }
+            assertTrue("Clock radius=$radius transmits the photo in $through of ${interior.size} pixels",
+                through > interior.size / 8)
+            assertTrue("Bevel keeps an opaque edge", opaque > interior.size / 10)
+        }
+    }
+
     @Test fun glassPreservesBoundsSemanticsAndOpacityAcrossFontsAndSizes() {
         var glass by mutableStateOf(false)
         var color by mutableStateOf(Color.White)
@@ -117,7 +159,7 @@ class WidgetGlassTextTest(private val direction: LayoutDirection) {
         val bitmap = capture("preview")
         File(out, "$direction-curved.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
-    @Test fun changingWallpaperTintUpdatesBothWidgetsWithoutMovingThem() {
+    @Test fun neutralGlassTracksBrightnessWithoutBorrowingWallpaperHueOrMoving() {
         var tint by mutableIntStateOf(0xff300808.toInt())
         var enabled by mutableStateOf(true)
         compose.setContent {
@@ -138,10 +180,13 @@ class WidgetGlassTextTest(private val direction: LayoutDirection) {
         val redDate = capture("tint-date")
         val redClock = capture("tint-clock")
         compose.runOnIdle { tint = 0xff081030.toInt() }
-        assertFalse("Date follows wallpaper color", redDate.sameAs(capture("tint-date")))
-        assertFalse("Time follows wallpaper color", redClock.sameAs(capture("tint-clock")))
+        assertTrue("Date stays neutral on dark blue", redDate.sameAs(capture("tint-date")))
+        assertTrue("Time stays neutral on dark blue", redClock.sameAs(capture("tint-clock")))
+        compose.runOnIdle { tint = 0xffffefc0.toInt() }
+        assertFalse("Date responds to bright wallpaper", redDate.sameAs(capture("tint-date")))
+        assertFalse("Time responds to bright wallpaper", redClock.sameAs(capture("tint-clock")))
         assertEquals(dateBounds, compose.onNodeWithTag("tint-date").fetchSemanticsNode().boundsInRoot)
-        compose.runOnIdle { enabled = false }
+        compose.runOnIdle { enabled = false; tint = 0xff081030.toInt() }
         val solidDate = capture("tint-date")
         compose.runOnIdle { tint = 0xff300808.toInt() }
         assertTrue("Glass off preserves chosen text color", solidDate.sameAs(capture("tint-date")))

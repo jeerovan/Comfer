@@ -52,13 +52,17 @@ import kotlinx.coroutines.*
     var colors by remember { mutableStateOf(false) }
     var labelTargets by remember { mutableStateOf<Set<String>?>(null) }
     var labelEdit by remember { mutableStateOf<NoteLabel?>(null) }
-    var recovery by remember { mutableStateOf(false) }
     var preview by remember { mutableStateOf<Note?>(null) }
     var purge by remember { mutableStateOf<List<Note>?>(null) }
     var debounced by remember { mutableStateOf("") }
     LaunchedEffect(model.query){delay(300);debounced=model.query}
     var filtered by remember { mutableStateOf(emptyList<Note>()) }
-    LaunchedEffect(model.notes,debounced,model.view,model.prefs,model.labels){filtered=withContext(Dispatchers.Default){model.filtered(debounced)}}
+    var filteredSource by remember { mutableStateOf<List<Note>?>(null) }
+    LaunchedEffect(model.notes,debounced,model.view,model.prefs,model.labels) {
+        val source = model.notes
+        filtered = withContext(Dispatchers.Default) { model.filtered(debounced) }
+        filteredSource = source
+    }
     val visible=filtered.filter{(it.deletedAt!=null)==(model.view=="Bin") && (!it.protected||NotesSession.unlocked())}
     fun targets()=model.notes.filter{it.id in model.selected && (!it.protected||NotesSession.unlocked())}
     fun labelsForSelection(){labelTargets=if(model.collection)model.selected else setOfNotNull(model.draft?.note?.id)}
@@ -102,18 +106,17 @@ import kotlinx.coroutines.*
                             if(guides.next(visible.size)==NotesGuide.DRAG)guides.finishedDragGuide()
                         },onPosition=model::persistBrowse,
                         initialIndex=model.prefs.scrollIndex,initialOffset=model.prefs.scrollOffset,
-                        guide=if(model.view=="Notes"&&!searching&&model.query.isBlank()&&model.selected.isEmpty()&&!options&&!colors&&labelTargets==null&&!recovery&&preview==null&&purge==null)guides.next(visible.size) else null,
+                        guide=if(model.view=="Notes"&&!searching&&model.query.isBlank()&&model.selected.isEmpty()&&!options&&!colors&&labelTargets==null&&preview==null&&purge==null)guides.next(visible.size) else null,
                         onHold=guides::performedHold,onGuideFinished=guides::finishedDragGuide) {note->
                         NoteCard(note,debounced,model.labels,note.id in model.selected)
                     }
-                    if(visible.isEmpty())Text(if(model.view=="Bin")resources.getString(R.string.module_bin_is_empty) else resources.getString(R.string.module_no_notes),Modifier.align(Alignment.Center),color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (visible.isEmpty() && model.collectionLoaded && filteredSource == model.notes) Text(if(model.view=="Bin")resources.getString(R.string.module_bin_is_empty) else resources.getString(R.string.module_no_notes),Modifier.align(Alignment.Center),color=MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 model.undo?.let{Row(verticalAlignment=Alignment.CenterVertically){Text(resources.getString(R.string.tasks_deleted),Modifier.weight(1f));TextButton(onClick={model.undoBatch()}){Text(resources.getString(R.string.tasks_undo))}}}
             } else {
                 val focus=remember{FocusRequester()}
                 LaunchedEffect(model.draft?.id){if(model.draft!=null)focus.requestFocus()}
                 LaunchedEffect(model.findTarget,model.findSelection){if(model.findTarget!=null)focus.requestFocus()}
-                if(model.recovery)Text(resources.getString(R.string.module_recovered_draft),style=MaterialTheme.typography.labelSmall)
                 NotesCanvas(model,Modifier.weight(1f).fillMaxWidth().focusRequester(focus))
                 if(model.status.isNotEmpty()&&model.status!="Saved")Text(when(model.status){"Saving"->resources.getString(R.string.module_saving);"Saved"->resources.getString(R.string.tasks_saved);else->resources.getString(R.string.module_couldn_t_save)},style=MaterialTheme.typography.labelSmall,color=if(model.status=="Couldn't save")MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
                 if(model.status=="Couldn't save")Row{
@@ -180,7 +183,6 @@ import kotlinx.coroutines.*
             Row(verticalAlignment=Alignment.CenterVertically){Text(resources.getString(R.string.module_grid_view),Modifier.weight(1f));Switch(model.prefs.grid,{model.updatePreferences(model.prefs.copy(grid=it))},Modifier.scale(.7f))}
             Row(verticalAlignment=Alignment.CenterVertically){Text(resources.getString(R.string.module_protect_notes),Modifier.weight(1f));Switch(model.prefs.moduleLocked,{value->options=false;unlock{model.updatePreferences(model.prefs.copy(moduleLocked=value))}},Modifier.scale(.7f))}
             ListItem(headlineContent={Text(if(model.view=="Bin") resources.getString(R.string.workspace_notes) else resources.getString(R.string.module_bin))},supportingContent={Text(if(model.view=="Bin")resources.getString(R.string.module_return_to_your_notes) else resources.getString(R.string.module_deleted_notes_are_kept_for_7_days))},modifier=Modifier.clickable{options=false;if(!model.collection)model.browse();model.switchView(if(model.view=="Bin")"Notes" else "Bin")},colors=ListItemDefaults.colors(containerColor=Color.Transparent))
-            if(model.recoveredDrafts.isNotEmpty())TextButton(onClick={options=false;recovery=true}){Text(resources.getString(R.string.module_recovered_drafts_1_d,model.recoveredDrafts.size))}
         }
     }
     if(colors) ModalBottomSheet(containerColor=MaterialTheme.colorScheme.surfaceContainer.copy(alpha=.9f),contentColor=MaterialTheme.colorScheme.onSurface,tonalElevation=0.dp,onDismissRequest={colors=false}) {
@@ -222,7 +224,6 @@ import kotlinx.coroutines.*
     }
     preview?.let{note->AlertDialog(onDismissRequest={preview=null},title={Text(note.content.preview)},text={Column(Modifier.verticalScroll(rememberScrollState())){Text(note.content.asText().text)}},confirmButton={TextButton(onClick={model.batch(listOf(note)){it.copy(deletedAt=null)};preview=null}){Text(resources.getString(R.string.journal_restore))}},dismissButton={NotesIconButton(onClick={preview=null}){Icon(Icons.Outlined.Close,resources.getString(R.string.journal_close))}})}
     purge?.let{notes->AlertDialog(onDismissRequest={purge=null},title={Text(resources.getString(R.string.module_permanently_delete_1_d_notes,notes.size))},text={Text(resources.getString(R.string.module_this_cannot_be_undone))},confirmButton={TextButton(onClick={model.purge(notes);purge=null;model.selected=emptySet()}){Text(resources.getString(R.string.ui_delete))}},dismissButton={NotesIconButton(onClick={purge=null}){Icon(Icons.Outlined.Close,resources.getString(R.string.tasks_cancel))}})}
-    if(recovery)ModalBottomSheet(containerColor=MaterialTheme.colorScheme.surfaceContainer.copy(alpha=.9f),contentColor=MaterialTheme.colorScheme.onSurface,tonalElevation=0.dp,onDismissRequest={recovery=false}){LazyColumn(Modifier.padding(20.dp)){items(model.recoveredDrafts,key={it.id}){draft->TextButton(onClick={model.resumeDraft(draft.id);recovery=false}){Text(draft.note.content.preview.ifBlank{resources.getString(R.string.module_untitled_draft)})}}}}
 }
 private fun Set<String>.toggle(id:String)=if(id in this)this-id else this+id
 internal val noteColors=listOf("default" to R.string.module_default,"rose" to R.string.module_rose,"amber" to R.string.module_amber,"green" to R.string.module_green,"blue" to R.string.module_blue,"violet" to R.string.module_violet)

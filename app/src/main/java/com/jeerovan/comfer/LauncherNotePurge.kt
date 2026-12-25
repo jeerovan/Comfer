@@ -18,7 +18,7 @@ internal fun noteReceiptMember(members:JSONArray):JSONObject {
 }
 
 /** Replay the durable operation under the same account and device checks as editor writes. */
-internal suspend fun syncNotePurges(notes:NotesStore, slot:String, scope:EnrollmentScope, identity:ByteArray,
+internal suspend fun syncNotePurges(notes:NotesStore, slot:String, scope:EnrollmentScope, identity:ByteArray, master:ByteArray, reader:LauncherNoteSnapshot,
     request:(String,JSONObject)->JSONObject, verified:(suspend ()->Unit)->Unit, acknowledged:(String,String)->Unit = { _,_ -> }) {
     val queue = notes.dao.purges(slot)
     // A first upload may have reached the Worker before the user deleted the
@@ -50,7 +50,7 @@ internal suspend fun syncNotePurges(notes:NotesStore, slot:String, scope:Enrollm
         fun advance(revision:Long) {
             val next=UUID.randomUUID().toString()
             verified { check(notes.dao.advancePurge(slot,purge.noteId,purge.operation,revision,next)==1) }
-            purge=purge.copy(base=revision,operation=next,creation=null)
+            purge=purge.copy(base=revision,operation=next,creation=null,sealedMember=null)
         }
         fun submit(body:JSONObject, expected:Long) {
             val reply=request("sync/operations",body)
@@ -70,8 +70,17 @@ internal suspend fun syncNotePurges(notes:NotesStore, slot:String, scope:Enrollm
             advance(1)
         }
         for (attempt in 0..1) {
-            val member=JSONObject().put("kind","note").put("id",wire).put("baseRevision",purge.base.toString())
-                .put("action","delete").put("parents",JSONArray())
+            val action=purge.actionMicros?.let { NoteEdit(it,requireNotNull(purge.actionId)) }
+            // Old queued requests have no action clock. Replay their original bytes.
+            // For a new purge, freeze the randomized envelope before the first send.
+            val member=if (action==null) {
+                JSONObject().put("kind","note").put("id",wire).put("baseRevision",purge.base.toString())
+                    .put("action","delete").put("parents",JSONArray())
+            } else purge.sealedMember?.let(::JSONObject) ?: EnrollmentCrypto.taskDeletion(
+                scope,purge.noteId,requireNotNull(purge.replacement),action,purge.operation,purge.base,master,identity,"note"
+            ).also { encrypted ->
+                verified { check(notes.dao.sealPurge(slot,purge.noteId,purge.operation,encrypted.toString())==1) }
+            }
             val body=base().put("operationId",purge.operation).put("members",JSONArray().put(member))
             try {
                 submit(body,Math.addExact(purge.base,1))
@@ -104,6 +113,14 @@ internal suspend fun syncNotePurges(notes:NotesStore, slot:String, scope:Enrollm
                 break
             }
             check(head.getString("action")=="put" && head.has("envelope"))
+            // An explicit deletion must not be rebased over newer offline typing.
+            if (action!=null) {
+                val newer=reader.openHead(head)
+                if (newer.edit.laterThan(action)) {
+                    verified { notes.acceptNewerRemote(purge,newer) }
+                    break
+                }
+            }
             advance(revision)
         }
     }

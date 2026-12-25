@@ -1,6 +1,7 @@
 package com.jeerovan.comfer
 
 import android.graphics.Bitmap
+import android.location.LocationManager
 import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -8,8 +9,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -17,6 +20,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.unit.*
+import androidx.core.location.LocationManagerCompat
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.*
 import org.junit.Rule
@@ -34,6 +38,62 @@ class HomeGlassWidgetsTest(private val direction: LayoutDirection) {
     }
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
     private val tags = listOf("weather", "battery", "notifications")
+
+    @Test fun brightSkyKeepsTheSameReadableWidgetInkWithAndWithoutGlass() {
+        val sky = Color(0xff98c0d8)
+        val hue = Color(0xff186888)
+        val palette = WallpaperThemeColors(0, 0, 0, 0, hue.toArgb(), Color.White.toArgb(),
+            0xff90b8d0.toInt(), sky.toArgb())
+        var useHue by mutableStateOf(false)
+        var glass by mutableStateOf(false)
+        compose.setContent {
+            CompositionLocalProvider(LocalLayoutDirection provides direction) {
+                val settings = SettingsUiState(autoWallpapers = true, showThemedText = useHue,
+                    widgetGlassEffect = glass, themedColors = palette, timeFontSize = 46,
+                    dateFontSize = 20, weatherFontSize = 22, weatherTemperatureC = 27.0,
+                    batteryFontSize = 22, showBatteryIcon = true, showBatteryPercentage = true,
+                    notificationSize = 22, hasNotificationAccess = true)
+                val fg = if (useHue) hue else Color.White
+                Column(Modifier.fillMaxSize().background(sky).testTag("host"),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center) {
+                    Box(Modifier.testTag("clock")) { TextClock(settings, fg, false) }
+                    Box(Modifier.testTag("date")) { WidgetDate(settings, fg, false) }
+                    Box(Modifier.testTag("weather")) {
+                        WeatherWidget(settings, fg, false, onLocationChanged = {}, onTemperatureChanged = {})
+                    }
+                    Box(Modifier.testTag("battery")) {
+                        BatteryStatusContent(settings, fg, false, BatteryState(65, false))
+                    }
+                    Box(Modifier.testTag("notifications")) {
+                        NotificationIconRow(settings = settings, foregroundColor = fg, showBorder = false)
+                    }
+                }
+            }
+        }
+        awaitHostVisible(sky.toArgb())
+        val bounds = (tags + listOf("clock", "date")).associateWith {
+            compose.onNodeWithTag(it).fetchSemanticsNode().boundsInRoot
+        }
+        for (themed in listOf(false, true)) for (finish in listOf(false, true)) {
+            compose.runOnIdle { useHue = themed; glass = finish }
+            for ((tag, area) in bounds) {
+                val bitmap = capture(tag)
+                val pixels = IntArray(bitmap.width * bitmap.height)
+                bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+                bitmap.recycle()
+                val visible = pixels.count {
+                    val c = Color(it)
+                    val matching = if (themed) c.blue - c.red > .18f && c.green > c.red
+                        else maxOf(c.red, c.green, c.blue) - minOf(c.red, c.green, c.blue) < .04f
+                    matching && (sky.luminance() + .05f) / (c.luminance() + .05f) >= 4.5f
+                }
+                assertTrue("$tag themed=$themed glass=$finish readable pixels=$visible",
+                    visible > pixels.size / 250)
+                assertEquals(area, compose.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot)
+            }
+        }
+    }
 
     @Test fun wallpaperColorsSwitchPreservesVibrantTintAcrossAllGlassWidgets() {
         var wallpaperColors by mutableStateOf(false)
@@ -104,6 +164,70 @@ class HomeGlassWidgetsTest(private val direction: LayoutDirection) {
         widgetTags.forEach { assertEquals("Disabling wallpaper colors restores adaptive glass: $it", 0, huePixels(it, false)) }
     }
 
+    @Test fun wallpaperTintMatchingThePhotoKeepsReadableGlassText() {
+        var background by mutableStateOf(Color(0xff142032))
+        var sample by mutableStateOf(background)
+        var vibrant by mutableStateOf(background)
+        var curved by mutableStateOf(false)
+        var patterned by mutableStateOf(false)
+        compose.setContent {
+            CompositionLocalProvider(LocalLayoutDirection provides direction) {
+                val palette = WallpaperThemeColors(0, 0, 0, 0, vibrant.toArgb(),
+                    contrastingTitleColor(sample).toArgb(), sample.toArgb())
+                val settings = SettingsUiState(autoWallpapers = true, showThemedText = true,
+                    widgetGlassEffect = true, themedColors = palette, timeFontSize = 46,
+                    timeRadius = if (curved) 190 else 0, dateFontSize = 18,
+                    weatherTemperatureC = 27.0, weatherFontSize = 22,
+                    batteryFontSize = 22, showBatteryIcon = false, showBatteryPercentage = true)
+                val wall = if (patterned) Modifier.background(Brush.linearGradient(
+                    List(30) { if (it % 2 == 0) background else Color(0xff512550) }
+                )) else Modifier.background(background)
+                Column(Modifier.fillMaxSize().then(wall).testTag("host"),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center) {
+                    val foreground = Color(palette.textFg)
+                    Box(Modifier.testTag("clock")) { TextClock(settings, foreground, false) }
+                    Box(Modifier.testTag("date")) { WidgetDate(settings, foreground, false) }
+                    Box(Modifier.testTag("weather")) {
+                        WeatherWidget(settings, foreground, false, onLocationChanged = {}, onTemperatureChanged = {})
+                    }
+                    Box(Modifier.testTag("battery")) {
+                        BatteryStatusContent(settings, foreground, false, BatteryState(65, false))
+                    }
+                }
+            }
+        }
+        awaitHostVisible()
+        fun checkPhoto(tint: Color, bend: Boolean, dominant: Color = tint, text: Color = tint) {
+            compose.runOnIdle {
+                background = tint
+                curved = bend
+                patterned = bend && dominant == tint
+                sample = dominant
+                vibrant = text
+            }
+            // Compare against the brightest band of the dark pattern.
+            val base = if (patterned) Color(0xff512550).luminance() else tint.luminance()
+            for (tag in listOf("clock", "date", "weather", "battery")) {
+                val bitmap = capture(tag)
+                val pixels = IntArray(bitmap.width * bitmap.height)
+                bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+                bitmap.recycle()
+                val visible = pixels.count {
+                    val ink = Color(it).luminance()
+                    (maxOf(ink, base) + .05f) / (minOf(ink, base) + .05f) >= 4.5f
+                }
+                assertTrue("$tag on $tint: only $visible high-contrast pixels of ${pixels.size}",
+                    visible > pixels.size / 100)
+            }
+        }
+        checkPhoto(Color(0xffffedc2), bend = false)
+        checkPhoto(Color(0xff301343), bend = true)
+        // A bright sky behind the digits on a mostly dark wallpaper, and the inverse.
+        checkPhoto(Color(0xffded9d4), false, Color(0xff102018), Color(0xff807020))
+        checkPhoto(Color(0xff202730), true, Color(0xffffedc2), Color(0xff805028))
+    }
+
     @Test fun sharedSwitchTintOpacityAndGeometryAcrossLayouts() {
         var glass by mutableStateOf(false)
         var tint by mutableStateOf(Color(0xff300808))
@@ -155,7 +279,14 @@ class HomeGlassWidgetsTest(private val direction: LayoutDirection) {
                 assertEquals("Stable $tag placement", bounds[i], actual)
                 assertEquals("Centered $tag", host.center.x, actual.center.x, .5f)
                 assertTrue("Visible $tag", host.contains(actual.topLeft) && host.contains(actual.bottomRight))
-                val shaded = capture(tag)
+                // UI Automation can still see the previous Surface frame after
+                // Compose is idle on A30. Wait only while the old pixels persist.
+                val deadline = SystemClock.uptimeMillis() + 1_500
+                var shaded = capture(tag)
+                while (solid[i].sameAs(shaded) && SystemClock.uptimeMillis() < deadline) {
+                    shaded.recycle()
+                    shaded = capture(tag)
+                }
                 if (solid[i].sameAs(shaded)) {
                     val dir = File(context.cacheDir, "widget-glass-evidence").apply { mkdirs() }
                     File(dir, "failure-$direction-$tag-solid.png").outputStream().use { solid[i].compress(Bitmap.CompressFormat.PNG, 100, it) }
@@ -174,7 +305,7 @@ class HomeGlassWidgetsTest(private val direction: LayoutDirection) {
         save("red")
         compose.runOnIdle { tint = Color(0xff081030) }
         tags.forEachIndexed { i, tag ->
-            assertFalse("$tag follows background tint", red[i].sameAs(capture(tag)))
+            assertTrue("$tag does not borrow the system wallpaper hue", red[i].sameAs(capture(tag)))
             red[i].recycle()
         }
         save("blue")
@@ -246,7 +377,12 @@ class HomeGlassWidgetsTest(private val direction: LayoutDirection) {
         compose.onNodeWithText("-1%").assertDoesNotExist()
         compose.runOnIdle { battery = BatteryState(65, false); icon = true; percent = false }
         compose.onNodeWithText("65%").assertDoesNotExist()
-        compose.onNodeWithContentDescription(context.getString(R.string.weather_waiting_for_location)).assertIsDisplayed()
+        // Granting coarse permission does not turn on the system Location switch.
+        if (LocationManagerCompat.isLocationEnabled(context.getSystemService(LocationManager::class.java)!!)) {
+            compose.onNodeWithContentDescription(context.getString(R.string.weather_waiting_for_location)).assertIsDisplayed()
+        } else {
+            compose.onNodeWithText(context.getString(R.string.weather_enable_location)).assertIsDisplayed()
+        }
         compose.runOnIdle { temperature = 27.0 }
         compose.onNodeWithText("81°").performClick()
         compose.onNodeWithText(context.getString(R.string.weather_details_title)).assertIsDisplayed()
@@ -254,13 +390,13 @@ class HomeGlassWidgetsTest(private val direction: LayoutDirection) {
         compose.onNodeWithText("81°").assertIsDisplayed()
     }
 
-    private fun awaitHostVisible() {
+    private fun awaitHostVisible(background: Int = 0xff142032.toInt()) {
         compose.waitForIdle()
         val host = compose.onNodeWithTag("host").fetchSemanticsNode().boundsInWindow
         // The first activity's enter animation can outlast Compose idleness on both devices.
         compose.waitUntil(10_000) {
             val screen = InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot()
-            val ready = screen != null && screen.getPixel(host.left.toInt() + 4, host.top.toInt() + 4) == 0xff142032.toInt()
+            val ready = screen != null && screen.getPixel(host.left.toInt() + 4, host.top.toInt() + 4) == background
             screen?.recycle()
             ready
         }

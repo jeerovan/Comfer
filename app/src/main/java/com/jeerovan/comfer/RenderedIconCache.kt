@@ -20,7 +20,9 @@ import android.os.Parcel
 import android.os.Process
 import android.util.Base64
 import android.util.LruCache
+import androidx.core.database.sqlite.transaction
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -117,12 +119,17 @@ internal fun AppInfo.renderIcon(edge: Int): Bitmap {
 internal enum class IconRefreshStatus { Idle, Refreshing, Complete, Failed }
 
 internal object RenderedIconCache {
+    private const val USAGE_BATCH_SIZE = 32
+    private const val USAGE_INTERVAL_MS = 3_600_000L
     private const val MAX_DISK_BYTES = 24L * 1024 * 1024
     private data class MemoryEntry(val signature: String, val bitmap: Bitmap)
     private val memory = object : LruCache<Pair<String, Int>, MemoryEntry>(4 * 1024 * 1024) {
         override fun sizeOf(key: Pair<String, Int>, value: MemoryEntry) = value.bitmap.allocationByteCount
     }
     private val lock = Mutex()
+    // Protected by lock. Keep only metadata here, never a bitmap or an open transaction.
+    private var activeScans = 0
+    private val pendingUsage = mutableMapOf<RenderedIconKey, Long>()
     private val failures = AtomicLong()
     private var refreshStartFailures = 0L
 
@@ -158,6 +165,39 @@ internal object RenderedIconCache {
     private inline fun <T> disk(action: () -> T): T? =
         try { action() } catch (_: SQLiteException) { reportFailure(); null }
 
+    suspend fun <T> batchUsage(context: Context, scan: suspend () -> T): T = withContext(Dispatchers.IO) {
+        lock.withLock { activeScans++ }
+        try {
+            scan()
+        } finally {
+            // A cancelled scan can still have displayed Quick icons.
+            withContext(NonCancellable) {
+                lock.withLock {
+                    activeScans--
+                    flushUsage(context)
+                }
+            }
+        }
+    }
+
+    private fun flushUsage(context: Context) {
+        if (pendingUsage.isEmpty()) return
+        try {
+            disk {
+                db(context).transaction {
+                    for ((key, time) in pendingUsage) {
+                        execSQL(
+                            "UPDATE icons SET used=? WHERE pkg=? AND profile=? AND signature=? AND used<?",
+                            arrayOf(time, key.pkg, key.profile, key.signature, time),
+                        )
+                    }
+                }
+            }
+        } finally {
+            pendingUsage.clear()
+        }
+    }
+
     suspend fun obtain(context: Context, key: RenderedIconKey, edge: Int, load: suspend () -> Bitmap?): Bitmap? =
         withContext(Dispatchers.IO) {
             val slot = key.pkg to key.profile
@@ -172,8 +212,11 @@ internal object RenderedIconCache {
                         if (!it.moveToFirst()) return@disk null
                         val data = it.getBlob(0)
                         val now = System.currentTimeMillis()
-                        if (now - it.getLong(1) > 3600000L) {
-                            store.execSQL("UPDATE icons SET used=? WHERE pkg=? AND profile=?", arrayOf(now,key.pkg,key.profile))
+                        if (now - it.getLong(1) > USAGE_INTERVAL_MS) {
+                            pendingUsage.putIfAbsent(key, now)
+                            if (activeScans == 0 || pendingUsage.size >= USAGE_BATCH_SIZE) {
+                                flushUsage(context)
+                            }
                         }
                         data
                     }
@@ -200,6 +243,8 @@ internal object RenderedIconCache {
                 if (stamp == revision) {
                     memory.put(slot, MemoryEntry(key.signature, bitmap))
                     if (data != null) disk {
+                        // The insert may evict old rows. Apply queued hits before ranking them.
+                        flushUsage(context)
                         val store = db(context)
                         val row = ContentValues().apply {
                             put("pkg", key.pkg); put("profile", key.profile); put("signature", key.signature)

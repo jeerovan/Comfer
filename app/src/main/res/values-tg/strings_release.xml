@@ -343,4 +343,9 @@
     <string name="guide_last_refresh_label">Навсозии охирин бо муваффақият</string>
     <string name="weather_enable_location">Ҷойгиршавиро фаъол кунед</string>
     <string name="weather_location_unavailable">Ҷойгиршавӣ дастрас нест</string>
+    <string name="notification_access_prompt_title">Ягон огоҳиномаро аз даст надиҳед</string>
+    <string name="notification_access_prompt_body">Ба Comfer иҷозат диҳед, ки огоҳиномаҳои шуморо хонад, то онҳоро бо нишонаҳои барномаҳо дар экрани асосӣ бинед ва дар паёмдони худ идора кунед. Дар танзимоти Android барномаи Comfer-ро интихоб кунед ва дастрасӣ ба огоҳиномаҳоро фаъол созед.</string>
+    <string name="notification_access_enable">Фаъол кардани дастрасӣ</string>
+    <string name="notification_access_later">Баъдтар</string>
+    <string name="weather_setup_body">Ҳарорати ҷориро дар экрани асосӣ бинед. Comfer барои гирифтани маълумоти обу ҳавои маҳаллӣ аз Open-Meteo аз макони тахминии шумо истифода мебарад.</string>
 </resources>

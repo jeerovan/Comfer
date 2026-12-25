@@ -343,4 +343,9 @@
     <string name="guide_last_refresh_label">Останнє успішне оновлення</string>
     <string name="weather_enable_location">Увімкнути геолокацію</string>
     <string name="weather_location_unavailable">Місцезнаходження недоступне</string>
+    <string name="notification_access_prompt_title">Не пропускайте сповіщення</string>
+    <string name="notification_access_prompt_body">Дозвольте Comfer читати сповіщення, щоб бачити їх і позначки додатків на головному екрані та керувати сповіщеннями в розділі «Вхідні». У налаштуваннях Android виберіть Comfer і ввімкніть доступ до сповіщень.</string>
+    <string name="notification_access_enable">Увімкнути доступ</string>
+    <string name="notification_access_later">Можливо, пізніше</string>
+    <string name="weather_setup_body">Переглядайте поточну температуру на головному екрані. Comfer використовує ваше приблизне місцезнаходження, щоб отримувати дані про місцеву погоду від Open-Meteo.</string>
 </resources>

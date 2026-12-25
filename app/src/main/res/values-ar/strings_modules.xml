@@ -461,4 +461,6 @@
     <string name="tasks_reorder_hint">امسك مهمة، ثم اسحبها لإعادة الترتيب.</string>
     <string name="tasks_list_hint">انقر على اسم قائمة المهام لإعادة تسمية أو حذف القائمة.</string>
     <string name="module_purple">أرجواني</string>
+    <string name="tasks_open_failed">تعذّر فتح المهام. افتح قفل الهاتف وتحقق من توفر مساحة تخزين. لم تتم إعادة ضبط مهامك المحفوظة.</string>
+    <string name="tasks_component_unavailable">أحد المكوّنات اللازمة للمهام غير متاح. تحقّق من توفّر تحديث لتطبيق Comfer على Google Play. لا تمسح بيانات التطبيق.</string>
 </resources>

@@ -461,4 +461,6 @@
     <string name="tasks_reorder_hint">ປ່ອຍ​ວຽກ​ໄວ້, ແລ້ວ​ດຶງ​ມັນ​ໄປ​ເພື່ອ​ຈັດ​ລຳດັບ​ໃໝ່.</string>
     <string name="tasks_list_hint">ກົດ​ຊື່​ລາຍການ​ວຽກ​ທີ່​ຈະ​ເຮັດ ເພື່ອ​ປ່ຽນ​ຊື່ ຫຼື ​ລຶບ​ລາຍການ​ນັ້ນ​ອອກ.</string>
     <string name="module_purple">ສີມ່ວງ</string>
+    <string name="tasks_open_failed">ເປີດໜ້າວຽກບໍ່ໄດ້. ປົດລັອກໂທລະສັບ ແລະ ກວດເບິ່ງພື້ນທີ່ຫວ່າງ. ວຽກທີ່ບັນທຶກໄວ້ບໍ່ໄດ້ຖືກຣີເຊັດ.</string>
+    <string name="tasks_component_unavailable">ບໍ່ສາມາດໃຊ້ສ່ວນປະກອບທີ່ຈຳເປັນສຳລັບໜ້າວຽກໄດ້. ກວດເບິ່ງວ່າມີອັບເດດຂອງ Comfer ໃນ Google Play ຫຼືບໍ່. ຢ່າລຶບຂໍ້ມູນແອັບ.</string>
 </resources>

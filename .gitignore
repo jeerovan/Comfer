@@ -21,6 +21,7 @@ local.properties
 .kotlin/
 /.serena/
 /.codex/
+/.agents/
 .env
 .env.*
 !.env.example

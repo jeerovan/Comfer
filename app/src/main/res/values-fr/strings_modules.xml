@@ -461,4 +461,6 @@
     <string name="tasks_reorder_hint">Maintenez une tâche, puis faites-la glisser pour la réorganiser.</string>
     <string name="tasks_list_hint">Appuyez sur le nom de la liste de tâches pour renommer ou supprimer la liste.</string>
     <string name="module_purple">Pourpre</string>
+    <string name="tasks_open_failed">Impossible d’ouvrir les tâches. Déverrouillez votre téléphone et vérifiez l’espace libre. Vos tâches enregistrées n’ont pas été réinitialisées.</string>
+    <string name="tasks_component_unavailable">Un composant nécessaire aux tâches est indisponible. Vérifiez si une mise à jour de Comfer est disponible sur Google Play. N’effacez pas les données de l’application.</string>
 </resources>

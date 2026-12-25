@@ -2,6 +2,42 @@ package com.jeerovan.comfer
 
 import kotlinx.serialization.json.*
 import org.json.JSONObject
+import com.jeerovan.comfer.tasks.TaskList
+import com.jeerovan.comfer.notes.canonicalNoteId
+
+/** Legacy lists have no rename time. The first custom name in the feed wins. */
+internal fun TaskList.mergeName(cloud: TaskList): TaskList {
+    require(id == cloud.id)
+    val comparison = compareValuesBy(this, cloud, { it.renameMicros }, { it.renameId })
+    if (comparison > 0) return this
+    if (comparison == 0) {
+        if (renameMicros != null) require(name == cloud.name)
+        if (cloud.name == "Tasks") return this
+    }
+    return cloud.copy(position = position)
+}
+
+internal fun TaskList.collectionDocument(): JSONObject {
+    val doc = JSONObject().put("version", 1).put("id", id).put("name", name)
+    if (renameMicros != null) doc.put("edit", JSONObject()
+        .put("utcMicros", renameMicros).put("id", requireNotNull(renameId)))
+    return doc
+}
+
+internal fun JSONObject.taskList(): TaskList {
+    val name = get("name") as String
+    val id = get("id") as String
+    require(id.isNotBlank() && id.length <= 256)
+    require(name.isNotBlank() && name.length <= 200)
+    if (!has("edit")) return TaskList(id, name)
+    val edit = getJSONObject("edit")
+    val time = edit.get("utcMicros")
+    require(time is Long || time is Int)
+    val micros = (time as Number).toLong()
+    val mutation = edit.get("id") as String
+    require(micros >= 0 && canonicalNoteId(mutation))
+    return TaskList(id, name, renameMicros = micros, renameId = mutation)
+}
 
 internal fun orderId(list: String, parent: String?, completed: Boolean): String = buildJsonArray {
     add(list); add(parent?.let(::JsonPrimitive) ?: JsonNull); add(completed)
@@ -11,7 +47,7 @@ internal fun taskCollectionParents(kind: String, doc: JSONObject, identity: Byte
     require(doc.get("version") == 1)
     val id=doc.get("id") as String
     if (kind == "task-list") {
-        require(id.isNotBlank() && (doc.get("name") as String).isNotBlank())
+        doc.taskList()
         return emptyList()
     }
     if (kind == "task-series") {

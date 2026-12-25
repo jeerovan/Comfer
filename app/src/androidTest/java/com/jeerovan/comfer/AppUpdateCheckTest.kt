@@ -2,11 +2,21 @@ package com.jeerovan.comfer
 
 import android.os.Handler
 import android.os.Looper
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.platform.app.InstrumentationRegistry
 import com.google.android.gms.tasks.Task
 import com.google.android.gms.tasks.TaskCompletionSource
 import com.google.android.play.core.appupdate.AppUpdateInfo
+import com.google.android.play.core.appupdate.AppUpdateManager
 import com.google.android.play.core.appupdate.testing.FakeAppUpdateManager
+import com.google.android.play.core.install.InstallStateUpdatedListener
 import com.google.android.play.core.install.model.AppUpdateType
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.withContext
@@ -17,10 +27,81 @@ import kotlinx.coroutines.runBlocking
 import com.google.android.play.core.install.model.InstallErrorCode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+
+class HomeUpdateTriggerTest {
+    @get:Rule val compose = createComposeRule()
+
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+    private val play = FakeAppUpdateManager(context)
+    private val requests = AtomicInteger()
+    private val listeners = AtomicInteger()
+    private val manager = object : AppUpdateManager by play {
+        override fun getAppUpdateInfo(): Task<AppUpdateInfo> {
+            requests.incrementAndGet()
+            return play.appUpdateInfo
+        }
+
+        override fun registerListener(listener: InstallStateUpdatedListener) {
+            play.registerListener(listener)
+            listeners.incrementAndGet()
+        }
+    }
+    private val handler = AppUpdateHandler(context) { manager }
+    private val host = SnackbarHostState()
+
+    @Test fun checkWaitsForTheFirstLoadedCounterAndAcceptsZero() {
+        val state = mutableStateOf(LauncherSettingsUiState())
+        compose.setContent {
+            AutoUpdateManager(host, state.value.shouldAppUpdatePromptUserCounter, handler)
+        }
+        compose.waitUntil(5_000) { listeners.get() == 1 }
+        compose.waitForIdle()
+        assertEquals("Do not submit with placeholder settings", 0, requests.get())
+
+        // Zero can be a real saved value during the prompt cooldown.
+        compose.runOnIdle { state.value = state.value.copy(shouldAppUpdatePromptUserCounter = 0) }
+        compose.waitUntil(5_000) { requests.get() == 1 }
+        compose.runOnIdle { state.value = state.value.copy(monochrome = true) }
+        compose.waitForIdle()
+        assertEquals(1, requests.get())
+        compose.runOnIdle { state.value = state.value.copy(shouldAppUpdatePromptUserCounter = 1) }
+        compose.waitUntil(5_000) { requests.get() == 2 }
+        assertEquals(1, listeners.get())
+    }
+
+    @Test fun settingsArrivingAfterPauseOnlyTriggerWhenHomeReturns() {
+        val owner = object : LifecycleOwner {
+            override val lifecycle = LifecycleRegistry(this)
+        }
+        val state = mutableStateOf(LauncherSettingsUiState())
+        compose.runOnUiThread { owner.lifecycle.currentState = Lifecycle.State.RESUMED }
+        compose.setContent {
+            CompositionLocalProvider(LocalLifecycleOwner provides owner) {
+                AutoUpdateManager(host, state.value.shouldAppUpdatePromptUserCounter, handler)
+            }
+        }
+        compose.waitUntil(5_000) { listeners.get() == 1 }
+        compose.runOnIdle {
+            owner.lifecycle.currentState = Lifecycle.State.STARTED
+            state.value = state.value.copy(shouldAppUpdatePromptUserCounter = 1)
+        }
+        compose.waitForIdle()
+        assertEquals("A paused Home should not check with Play", 0, requests.get())
+        compose.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.RESUMED }
+        compose.waitUntil(5_000) { requests.get() == 1 }
+        compose.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.STARTED }
+        compose.runOnIdle { state.value = state.value.copy(shouldAppUpdatePromptUserCounter = 2) }
+        compose.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.DESTROYED }
+        compose.waitForIdle()
+        assertEquals("A discarded Home should not start another request", 1, requests.get())
+    }
+}
 
 class AppUpdateCheckTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext

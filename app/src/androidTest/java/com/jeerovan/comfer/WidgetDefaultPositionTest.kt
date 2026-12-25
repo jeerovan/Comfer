@@ -94,18 +94,14 @@ class WidgetDefaultPositionTest {
             // The picker has no system-default row; restore it through its handler.
             apply(tag)
         }
-        compose.waitUntil(10_000) {
-            var current = ""
-            instrumentation.runOnMainSync {
-                current = AppCompatDelegate.getApplicationLocales().toLanguageTags()
-            }
-            current == selectedTag
-        }
+        awaitTestLanguage(selectedTag)
     }
 
     private fun checkPositions(tag: String, name: String): List<Rect> {
         val expected = Locale.forLanguageTag(tag)
         var fontSize by mutableIntStateOf(16)
+        var showNotifications by mutableStateOf(false)
+        var editing by mutableStateOf(false)
         var positions by mutableStateOf<Map<String, Offset?>>(emptyMap())
         var density = 1f
         var direction: LayoutDirection? = null
@@ -126,8 +122,12 @@ class WidgetDefaultPositionTest {
                         LauncherTwoPaneLayout(landscape, 400.dp, Modifier.fillMaxSize()) {
                             DraggableQuickWidgetsContainer(
                                 Modifier.fillMaxSize().background(Color(0xff142032)).testTag("widget-pane"),
-                                editMode = false,
-                                widgetIds = listOf("time", "date", "weather", "battery", "notifications"),
+                                editMode = editing,
+                                heightScales = mapOf("time" to 1f, "date" to 1f),
+                                widgetIds = buildList {
+                                    addAll(listOf("time", "date", "weather", "battery"))
+                                    if (showNotifications) add("notifications")
+                                },
                                 widgetPositions = positions,
                                 onPositionChanged = { id, value -> writes++; positions = positions + (id to value) },
                                 onEditModeChanged = {}, onWidgetLongPressShown = {},
@@ -142,7 +142,10 @@ class WidgetDefaultPositionTest {
                                         "weather" -> WeatherWidget(settings, Color.White, false,
                                             onLocationChanged = {}, onTemperatureChanged = {})
                                         "battery" -> BatteryStatusContent(settings, Color.White, false, BatteryState(65, false))
-                                        else -> Box(Modifier.size(48.dp, 20.dp))
+                                        "notifications" -> NotificationIconRow(
+                                            settings = settings.copy(hasNotificationAccess = true),
+                                            foregroundColor = Color.White, showBorder = editing,
+                                        )
                                     }
                                 })
                             Box(Modifier.fillMaxSize().background(Color.Black).testTag("apps-pane"))
@@ -167,11 +170,44 @@ class WidgetDefaultPositionTest {
                 }
             }
             assertCorners()
-            val column = listOf("time", "date", "notifications").map(::bounds)
-            column.forEach { assertEquals(pane.center.x, it.center.x, 1f) }
-            assertEquals("Corner widgets do not reserve space in the centered column", pane.center.y,
-                (column.first().top + column.last().bottom) / 2f, 1f)
-            result = listOf(bounds("weather"), bounds("battery"))
+            fun checkStack() {
+                val column = listOf("time", "date", "notifications").map(::bounds)
+                for ((above, below) in column.zipWithNext()) {
+                    assertTrue("Widget frames must not overlap ($name, edit=$editing): $above then $below",
+                        above.bottom <= below.top)
+                }
+                column.forEach {
+                    assertEquals(pane.center.x, it.center.x, 1f)
+                    assertTrue(it.top >= pane.top && it.bottom <= pane.bottom)
+                }
+                assertEquals("Column stays centered in the pane", pane.center.y,
+                    (column.first().top + column.last().bottom) / 2f, 1f)
+            }
+            val original = listOf(bounds("time"), bounds("date"))
+            compose.runOnIdle { showNotifications = true }
+            checkStack()
+            compose.runOnIdle { editing = true }
+            checkStack()
+            compose.runOnIdle { editing = false }
+            checkStack()
+            compose.runOnIdle { showNotifications = false }
+            assertEquals("Hiding the row restores the original stack", original, listOf(bounds("time"), bounds("date")))
+            compose.runOnIdle { showNotifications = true }
+            checkStack()
+            assertCorners()
+            result = listOf(bounds("weather"), bounds("battery")) + original + bounds("notifications")
+
+            // Existing user placements take precedence even if the remaining defaults recenter.
+            val savedDate = Offset(pane.width * .6f, pane.height * .4f)
+            compose.runOnIdle { positions = mapOf("date" to savedDate) }
+            for (visible in listOf(false, true)) {
+                compose.runOnIdle { showNotifications = visible }
+                val center = bounds("date").center
+                assertEquals(pane.left + savedDate.x, center.x, 1f)
+                assertEquals(pane.top + savedDate.y, center.y, 1f)
+            }
+            compose.runOnIdle { positions = emptyMap() }
+            checkStack()
 
             compose.runOnIdle { fontSize = 24 }
             assertCorners()

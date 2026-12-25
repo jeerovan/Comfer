@@ -74,7 +74,7 @@ class WidgetResetTest(private val direction: LayoutDirection) {
             val orientation = if (context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE)
                 WidgetLayoutOrientation.LANDSCAPE else WidgetLayoutOrientation.PORTRAIT
             val other = orientations.first { it != orientation }
-            val label = if (context.resources.configuration.locales[0].language == "ar") "إعادة ضبط الأدوات" else "Reset widgets"
+            val label = context.getString(R.string.rest_widget_positions)
             var preview by mutableStateOf<String?>(null)
             var reference by mutableStateOf(false)
             compose.setContent {

@@ -32,6 +32,30 @@ class NotesEditorTest {
         if (::previous.isInitialized) { NotesSession.lock(); NotesBackup.restoreLocal(context,previous) }
         Unit
     }
+    @Test fun interruptedEditsAppearInCollectionOnceWithoutOpeningAnEditor() {
+        val store=NotesStore(NotesDatabase.get(context))
+        val created=runBlocking {
+            val base=store.beginEdit(requireNotNull(store.note("editor")))
+            store.saveDraft(base.copy(note=base.note.copy(content=NoteContent("Title","Before restart"))))
+            store.newDraft()
+            store.newDraft(NoteContent(text="Interrupted new note"))
+        }
+        repeat(2) {
+            activity=ActivityScenario.launch(NotesActivity::class.java)
+            compose.waitUntil(15000) {
+                compose.onAllNodesWithTag("note-${created.note.id}").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithTag("note-editor").assertExists()
+            val rows=runBlocking { NotesBackup.snapshot(context).notes }
+            assertEquals(2,rows.size)
+            val updated=rows.single { it.id=="editor" }
+            assertEquals("Before restart",updated.content.text)
+            assertEquals(1L,updated.revision)
+            assertEquals("Interrupted new note",rows.single { it.id==created.note.id }.content.text)
+            activity?.close()
+        }
+    }
+
     private fun launch(timeout: Long = 10000) {
         activity=ActivityScenario.launch(NotesActivity::class.java)
         compose.waitUntil(timeout){compose.onAllNodesWithTag("note-editor").fetchSemanticsNodes().isNotEmpty()}

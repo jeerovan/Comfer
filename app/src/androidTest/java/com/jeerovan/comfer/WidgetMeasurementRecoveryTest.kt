@@ -20,6 +20,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.espresso.Espresso
 import androidx.test.platform.app.InstrumentationRegistry
+import com.hihonor.gallery.app.widgetWonderful.WidgetWonderfulPhotoView
 import com.jeerovan.comfer.data.ComferRepository
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
@@ -69,11 +70,21 @@ class WidgetMeasurementRecoveryTest {
             val id = host.allocateAppWidgetId()
             try {
                 assertTrue(manager.appWidgetManager.bindAppWidgetIdIfAllowed(id, component))
-                instrumentation.runOnMainSync {
-                    val view = host.createView(context, id, provider)
-                    for (direction in listOf(View.LAYOUT_DIRECTION_LTR, View.LAYOUT_DIRECTION_RTL)) {
+                lateinit var view: AppWidgetHostView
+                instrumentation.runOnMainSync { view = host.createView(context, id, provider) }
+                for (direction in listOf(View.LAYOUT_DIRECTION_LTR, View.LAYOUT_DIRECTION_RTL)) {
+                    instrumentation.runOnMainSync {
                         view.layoutDirection = direction
                         view.updateAppWidget(RemoteViews(context.packageName, fixtureLayout))
+                    }
+                    // Preparation can be asynchronous. The fallback during measure must still
+                    // be immediate, even while the host accepts asynchronous provider updates.
+                    compose.waitUntil(10_000) {
+                        var ready = false
+                        instrumentation.runOnMainSync { ready = view.findViewById<ListView>(android.R.id.list) != null }
+                        ready
+                    }
+                    instrumentation.runOnMainSync {
                         view.findViewById<ListView>(android.R.id.list).adapter = brokenAdapter()
                         measure(view)
                         assertNull("Broken collection must be replaced", view.findViewById<View>(android.R.id.list))
@@ -87,6 +98,13 @@ class WidgetMeasurementRecoveryTest {
                         view.updateAppWidget(RemoteViews(context.packageName, android.R.layout.simple_list_item_1).apply {
                             setTextViewText(android.R.id.text1, "Recovered widget")
                         })
+                    }
+                    compose.waitUntil(10_000) {
+                        var ready = false
+                        instrumentation.runOnMainSync { ready = view.findViewById<TextView>(android.R.id.text1) != null }
+                        ready
+                    }
+                    instrumentation.runOnMainSync {
                         measure(view)
                         assertEquals("Recovered widget", view.findViewById<TextView>(android.R.id.text1).text.toString())
                     }
@@ -96,22 +114,99 @@ class WidgetMeasurementRecoveryTest {
         }
     }
 
+    @Test fun unsafePhotoRootNeverAttachesAndHealthyReplacementRecovers() {
+        check(context.packageName.endsWith(".notificationtest"))
+        val manager = (context as ComferApp).widgetHostManager
+        val component = ComponentName(context, AnrFixtureWidgetProvider::class.java)
+        val provider = manager.appWidgetManager.installedProviders.single { it.provider == component }
+        assertFalse(WidgetInflationGuard.isKnownUnsafe(component.flattenToShortString()))
+        val layout = context.resources.getIdentifier("widget_photo_attach_fixture", "layout", context.packageName)
+        assertNotEquals(0, layout)
+        shell("appwidget grantbind --package ${context.packageName} --user ${android.os.Process.myUserHandle().hashCode()}")
+        ActivityScenario.launch(GuideActivity::class.java).use { scenario ->
+            for (host in listOf(manager.mainHost, manager.leftHost, manager.rightHost)) {
+                val id = host.allocateAppWidgetId()
+                try {
+                    assertTrue(manager.appWidgetManager.bindAppWidgetIdIfAllowed(id, component))
+                    lateinit var view: AppWidgetHostView
+                    scenario.onActivity { view = host.createView(it, id, provider) }
+                    fun awaitChild(check: (View) -> Boolean) {
+                        compose.waitUntil(10_000) {
+                            var ready = false
+                            scenario.onActivity { ready = view.childCount == 1 && check(view.getChildAt(0)) }
+                            ready
+                        }
+                    }
+                    for (direction in listOf(View.LAYOUT_DIRECTION_LTR, View.LAYOUT_DIRECTION_RTL)) {
+                        val initial = WidgetWonderfulPhotoView.inflated.get()
+                        val attached = WidgetWonderfulPhotoView.attached.get()
+                        scenario.onActivity {
+                            view.layoutDirection = direction
+                            view.updateAppWidget(RemoteViews(context.packageName, layout))
+                        }
+                        awaitChild { child ->
+                            WidgetWonderfulPhotoView.inflated.get() > initial &&
+                                (child is WidgetWonderfulPhotoView || child is TextView && child.id != android.R.id.text1)
+                        }
+                        // First attach a preloaded root, then deliver another while already visible.
+                        scenario.onActivity { if (!view.isAttachedToWindow) it.setContentView(view) }
+                        scenario.onActivity {
+                            assertTrue(view.isAttachedToWindow)
+                            assertEquals("Unsafe photo root reached window attachment",
+                                attached, WidgetWonderfulPhotoView.attached.get())
+                            val error = view.getChildAt(0) as TextView
+                            assertTrue(error.text.isNotBlank() && error.isShown)
+                            view.updateAppWidget(RemoteViews(context.packageName, android.R.layout.simple_list_item_1).apply {
+                                setTextViewText(android.R.id.text1, "Healthy photo replacement")
+                            })
+                        }
+                        awaitChild { it is TextView && it.text == "Healthy photo replacement" && it.isShown }
+                        assertEquals(id, view.appWidgetId)
+                        assertEquals(component, manager.appWidgetManager.getAppWidgetInfo(id)?.provider)
+                    }
+                    // Exercise the framework's add-before-remove order with two distinct
+                    // photo roots (same-layout RemoteViews normally reuses the old root).
+                    scenario.onActivity { activity ->
+                        val healthy = view.getChildAt(0)
+                        val first = activity.layoutInflater.inflate(layout, view, false)
+                        val second = activity.layoutInflater.inflate(layout, view, false)
+                        view.addView(first)
+                        view.addView(second)
+                        val newest = view.getChildAt(2)
+                        view.removeView(first)
+                        assertTrue(newest is TextView)
+                        assertSame(newest, view.getChildAt(1))
+                        view.removeView(second)
+                        assertEquals(1, view.childCount)
+                        assertSame(healthy, view.getChildAt(0))
+                    }
+                } finally { host.deleteAppWidgetId(id) }
+            }
+        }
+    }
+
     @Test fun unrelatedMeasurementFailureIsNotSuppressed() {
         val manager = (context as ComferApp).widgetHostManager
         val provider = manager.appWidgetManager.installedProviders.single {
             it.provider == ComponentName(context, AnrFixtureWidgetProvider::class.java)
         }
-        instrumentation.runOnMainSync {
-            // No service binding is needed for this negative control.
-            val view = manager.mainHost.createView(context, -1, provider)
-            val expected = ArrayIndexOutOfBoundsException("unrelated local measurement defect")
-            view.addView(object : View(context) {
-                override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) { throw expected }
-            })
-            try {
-                measure(view)
-                fail("An unrelated exception must propagate")
-            } catch (actual: ArrayIndexOutOfBoundsException) { assertSame(expected, actual) }
+        // Even an unbound view counts towards listener eligibility. Release it like a real ID.
+        val host = manager.mainHost
+        val id = host.allocateAppWidgetId()
+        try {
+            instrumentation.runOnMainSync {
+                val view = host.createView(context, id, provider)
+                val expected = ArrayIndexOutOfBoundsException("unrelated local measurement defect")
+                view.addView(object : View(context) {
+                    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) { throw expected }
+                })
+                try {
+                    measure(view)
+                    fail("An unrelated exception must propagate")
+                } catch (actual: ArrayIndexOutOfBoundsException) { assertSame(expected, actual) }
+            }
+        } finally {
+            host.deleteAppWidgetId(id)
         }
     }
 
@@ -180,6 +275,27 @@ class WidgetMeasurementRecoveryTest {
                 }
                 assertEquals(placement, runBlocking { ComferRepository.getWidgetPlacement(context, slot)!!.widgetsJson })
                 assertNotNull(manager.appWidgetManager.getAppWidgetInfo(id))
+                // A live provider delivery must replace the recycler fallback with a new
+                // photo fallback without attaching the failing root or losing the binding.
+                val photoLayout = context.resources.getIdentifier("widget_photo_attach_fixture", "layout", context.packageName)
+                assertNotEquals(0, photoLayout)
+                val inflated = WidgetWonderfulPhotoView.inflated.get()
+                val attached = WidgetWonderfulPhotoView.attached.get()
+                lateinit var previous: View
+                scenario.onActivity { previous = view!!.getChildAt(0) }
+                manager.appWidgetManager.updateAppWidget(id, RemoteViews(context.packageName, photoLayout))
+                compose.waitUntil(15_000) {
+                    var replaced = false
+                    scenario.onActivity {
+                        val child = view!!.getChildAt(0)
+                        replaced = WidgetWonderfulPhotoView.inflated.get() > inflated &&
+                            view!!.childCount == 1 && child !== previous &&
+                            child is TextView && child.text.isNotBlank() && child.isShown
+                    }
+                    replaced
+                }
+                assertEquals(attached, WidgetWonderfulPhotoView.attached.get())
+                assertEquals(placement, runBlocking { ComferRepository.getWidgetPlacement(context, slot)!!.widgetsJson })
                 compose.onNodeWithContentDescription(context.getString(R.string.home_workspace)).performClick()
                 compose.onNodeWithTag("workspace-module-search").assertIsDisplayed()
                 Espresso.pressBack()

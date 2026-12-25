@@ -17,6 +17,8 @@
     <string name="close">닫기</string>
     <string name="applications">앱</string>
     <string name="contacts">연락처</string>
+    <string name="contacts_empty">연락처가 없습니다</string>
+    <string name="contacts_unavailable">연락처를 사용할 수 없습니다</string>
     <string name="search">검색</string>
 
     <string name="requires_contact_permission">
@@ -317,6 +319,7 @@
     <string name="show_hide_status_bar">상태표시줄 표시/숨기기</string>
     <string name="more_from_jeerovan">Jeerovan의 다른 앱</string>
     <string name="parcel_party_subtitle">퍼즐을 좋아하시나요?</string>
+    <string name="panic_rush_subtitle">바퀴 하나로 균형을 잡을 수 있나요?</string>
     <string name="fife_subtitle">암호화된 클라우드 스토리지</string>
     <string name="scroll_speed">스크롤 속도</string>
     <string name="title_glass_effect">유리 효과</string>

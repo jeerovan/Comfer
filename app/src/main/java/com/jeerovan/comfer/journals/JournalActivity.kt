@@ -113,7 +113,7 @@ class JournalActivity : AppCompatActivity() {
         authenticating = true; authenticate.launch(intent)
     }
     private fun checkLock() {
-        if (checkingLock || authenticating || isFinishing || isDestroyed) return
+        if (com.jeerovan.comfer.WorkspaceRemoval.locked || checkingLock || authenticating || isFinishing || isDestroyed) return
         checkingLock = true
         lifecycleScope.launch {
             try {
@@ -139,7 +139,7 @@ class JournalActivity : AppCompatActivity() {
         override fun onCapabilitiesChanged(network: android.net.Network, caps: android.net.NetworkCapabilities) {
             val valid = caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
             runOnUiThread {
-                if (valid && validatedNetwork != network && unlocked &&
+                if (valid && validatedNetwork != network &&
                     lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) model.requestJournalSync()
                 if (valid) validatedNetwork = network else if (validatedNetwork == network) validatedNetwork = null
             }
@@ -156,10 +156,11 @@ class JournalActivity : AppCompatActivity() {
                 networks.getNetworkCapabilities(it)?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
             }
             networks.registerDefaultNetworkCallback(connectivity)
+            if (validatedNetwork != null) model.requestJournalSync()
             if (com.jeerovan.comfer.BuildConfig.COMFER_JOURNAL_READER) journalPoll = lifecycleScope.launch {
                 while (true) {
                     delay(120_000)
-                    if (unlocked && validatedNetwork != null) model.requestJournalSync()
+                    if (validatedNetwork != null) model.requestJournalSync()
                 }
             }
         }
@@ -181,6 +182,10 @@ class JournalActivity : AppCompatActivity() {
         lifecycleScope.launch { while (true) { delay(1000); if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) checkLock() } }
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         setContent { ComferTheme {
+if (com.jeerovan.comfer.WorkspaceRemoval.locked) {
+                com.jeerovan.comfer.WorkspaceRemoval.Notice(::finish)
+                return@ComferTheme
+            }
             if (unlocked) JournalScreen(model, ::finish, pickImage = { imagePicker.launch("image/*") }, authorize = { action ->
                 afterAuthentication = action
                 unlock()
@@ -394,7 +399,10 @@ internal fun JournalScreen(model: JournalViewModel, close: () -> Unit, authorize
                         if (hasOlderArchive) item { TextButton(onClick = { trashOffset += 100 }) { Text(stringResource(R.string.journal_load_older)) } }
                         items(deleted, key = { it.id }) { entry ->
                             Card(Modifier.fillMaxWidth(), colors = journalCardColors) { Column(Modifier.padding(16.dp)) {
-                                Text(dayLabel(entry.day), color = mutedGray); Text(entry.text)
+                                Text(dayLabel(entry.day), color = mutedGray)
+                                if (needsJournalWindow(entry.text)) {
+                                    JournalTextWindow(entry.text, Modifier.fillMaxWidth(), readOnly = true)
+                                } else Text(entry.text)
                                 Row { TextButton(onClick = { model.restore(entry) }) { Text(stringResource(R.string.journal_restore)) }
                                     IconButton(onClick = { confirmDelete = entry }) { Icon(Icons.Outlined.DeleteForever, stringResource(R.string.journal_delete_forever)) } }
                             } }
@@ -439,14 +447,19 @@ internal fun JournalScreen(model: JournalViewModel, close: () -> Unit, authorize
                                     })
                                 }, colors = journalCardColors) { Column(Modifier.padding(16.dp)) {
                                     if (editing?.id == entry.id) {
-                                        OutlinedTextField(value = localEdit, onValueChange = { localEdit = it; model.changeEdit(text = it) }, modifier = Modifier.fillMaxWidth().testTag("journal-edit"), minLines = 2,
+                                        if (needsJournalWindow(localEdit)) {
+                                            JournalTextWindow(localEdit, Modifier.fillMaxWidth().testTag("journal-edit")) {
+                                                localEdit = it
+                                                model.changeEdit(text = it)
+                                            }
+                                        } else OutlinedTextField(value = localEdit, onValueChange = { localEdit = it; model.changeEdit(text = it) }, modifier = Modifier.fillMaxWidth().testTag("journal-edit"), minLines = 2,
                                             colors = composerColors.copy(focusedTextColor = cardText, unfocusedTextColor = cardText))
                                         Row { IconButton(onClick = { if (localEdit.isBlank() && editDraft?.image == null) confirmDelete = entry else model.finishEdit(true) }) { Icon(Icons.Outlined.Check, stringResource(R.string.journal_save)) }
                                             IconButton(onClick = { model.finishEdit(false) }) { Icon(Icons.Outlined.Close, stringResource(R.string.journal_cancel)) } }
                                     } else if (capturing && entry.id == liveEntryId) {
-                                        Text(committedText)
-                                        if (provisionalText.isNotBlank()) Text(provisionalText, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic, color = mutedGray)
-                                    } else Text(entry.text.ifBlank { " " }, Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(enabled = !capturing && !busy) {
+                                        Text(journalPreview(committedText))
+                                        if (provisionalText.isNotBlank()) Text(journalPreview(provisionalText), fontStyle = androidx.compose.ui.text.font.FontStyle.Italic, color = mutedGray)
+                                    } else Text(journalPreview(entry.text).ifEmpty { " " }, Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(enabled = !capturing && !busy) {
                                         if (editing != null && changed()) { pendingEdit = entry; confirmLeave = true }
                                         else { if (editing != null) model.finishEdit(false); guideEditRequest = entry.id; model.beginEdit(entry) }
                                     })
@@ -528,7 +541,7 @@ internal fun JournalScreen(model: JournalViewModel, close: () -> Unit, authorize
             if (!trash) Column(Modifier.padding(horizontal = if(searchMode) 16.dp else 12.dp)) {
                 if (capturing) {
                     Text("${durationSeconds / 60}:${(durationSeconds % 60).toString().padStart(2, '0')}")
-                    Text(liveText, maxLines = 5)
+                    Text(journalPreview(liveText), maxLines = 5)
                     val captureStatus = when(captureState) {
                         JournalSpeech.State.STARTING -> R.string.journal_starting
                         JournalSpeech.State.FINALIZING -> R.string.journal_finalizing
@@ -574,7 +587,17 @@ internal fun JournalScreen(model: JournalViewModel, close: () -> Unit, authorize
                                 innerTextField()
                             }
                         },
-                    ) else {
+                    ) else if (needsJournalWindow(localText)) {
+                        JournalTextWindow(localText, Modifier.weight(1f).testTag("journal-composer"),
+                            enabled = editing == null && !busy && draft != null && !searchMode) {
+                            localText = it
+                            model.change(text = it)
+                        }
+                        IconButton(onClick = { imageTarget = null; model.prepareImagePicker(null); pickImage() },
+                            enabled = editing == null && !busy && !searchMode) {
+                            Icon(Icons.Outlined.AddPhotoAlternate, stringResource(R.string.journal_add_image), tint = cardText)
+                        }
+                    } else {
                     OutlinedTextField(if (mode) searchText else localText, onValueChange = {
                         if (mode) searchText = it else { localText = it; model.change(text = it) }
                     }, modifier = Modifier.weight(1f).heightIn(max = 180.dp).focusRequester(composerFocus).testTag("journal-composer").semantics { contentDescription = resources.getString(if (mode) R.string.journal_search else R.string.journal_input) }, enabled = editing == null && !busy && draft != null && mode == searchMode,

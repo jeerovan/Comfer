@@ -17,6 +17,10 @@ class NotificationSavedTabTest {
 
     @Test fun savedTabFollowsActiveAndOffersSearch() {
         compose.setContent { MaterialTheme { NotificationInbox(onBack = {}) } }
+        // A cold inbox publishes its navigation only after history initialization on IO.
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithTag("saved-tab").fetchSemanticsNodes().isNotEmpty()
+        }
         val active = compose.onNodeWithContentDescription("All apps").getUnclippedBoundsInRoot()
         val saved = compose.onNodeWithTag("saved-tab")
         assertTrue(saved.getUnclippedBoundsInRoot().left > active.left)

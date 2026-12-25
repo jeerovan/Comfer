@@ -59,12 +59,15 @@ internal fun FolderExpansionIcon(
 ) {
     val horizontalDirection = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1f else 1f
     key(expansionKey, app.packageName, app.user, index) {
-        val progress = remember { Animatable(if (expansionKey == null) 1f else 0f) }
-        LaunchedEffect(expansionKey) {
-            if (expansionKey != null && motion == null && visibilityTransition == null) {
+        // Home and the drawer drive all icons from their page transitions.
+        // Only standalone folders need a separate staggered entrance per icon.
+        val standalone = if (expansionKey != null && motion == null && visibilityTransition == null) {
+            val progress = remember { Animatable(0f) }
+            LaunchedEffect(expansionKey) {
                 progress.animateTo(1f, tween(260, delayMillis = index * 18, easing = FastOutSlowInEasing))
             }
-        }
+            progress
+        } else null
         val visibilityProgress = visibilityTransition?.animateFloat(
             transitionSpec = {
                 tween(260, delayMillis = if (targetState == EnterExitState.Visible) index * 18 else (7 - index) * 18,
@@ -72,7 +75,7 @@ internal fun FolderExpansionIcon(
             }, label = "drawer-folder-icon-$index",
         ) { if (it == EnterExitState.Visible) 1f else 0f }
         Box(Modifier.folderIconLayer(
-            { visibilityProgress?.value ?: motion?.progress?.value ?: progress.value },
+            { visibilityProgress?.value ?: motion?.progress?.value ?: standalone?.value ?: 1f },
             originDeltaDp, horizontalDirection, motion?.scaleInPlace == true, motion != null,
         )) {
             AppIcon(app, notificationPackages, shape, iconSize = iconSize,

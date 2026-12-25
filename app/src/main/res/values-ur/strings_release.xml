@@ -343,4 +343,9 @@
     <string name="guide_last_refresh_label">آخری کامیاب تاخیر</string>
     <string name="weather_enable_location">مقام آن کریں</string>
     <string name="weather_location_unavailable">مقام دستیاب نہیں ہے</string>
+    <string name="notification_access_prompt_title">کوئی اطلاع نہ چھوٹے</string>
+    <string name="notification_access_prompt_body">ہوم اسکرین پر اطلاعات اور ایپ بیجز دیکھنے اور اپنے ان باکس میں اطلاعات کا نظم کرنے کے لیے Comfer کو اپنی اطلاعات پڑھنے کی اجازت دیں۔ Android کی ترتیبات میں Comfer منتخب کریں اور اطلاعات تک رسائی آن کریں۔</string>
+    <string name="notification_access_enable">رسائی آن کریں</string>
+    <string name="notification_access_later">شاید بعد میں</string>
+    <string name="weather_setup_body">ہوم اسکرین پر موجودہ درجہ حرارت دیکھیں۔ Comfer مقامی موسم کی معلومات Open-Meteo سے حاصل کرنے کے لیے آپ کا اندازاً مقام استعمال کرتا ہے۔</string>
 </resources>

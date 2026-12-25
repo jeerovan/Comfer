@@ -461,4 +461,6 @@
     <string name="tasks_reorder_hint">Mantén presionada una tarea y arrástrala para reordenarla.</string>
     <string name="tasks_list_hint">Pulse el nombre de la lista de tareas para cambiar el nombre o eliminar la lista.</string>
     <string name="module_purple">Morado</string>
+    <string name="tasks_open_failed">No se pudieron abrir las tareas. Desbloquea el teléfono y comprueba el espacio libre. Tus tareas guardadas no se han restablecido.</string>
+    <string name="tasks_component_unavailable">Un componente necesario para las tareas no está disponible. Busca una actualización de Comfer en Google Play. No borres los datos de la aplicación.</string>
 </resources>

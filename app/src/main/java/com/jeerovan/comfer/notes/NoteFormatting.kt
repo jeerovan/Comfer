@@ -10,7 +10,7 @@ internal data class NoteCanvasCommand(val sequence:Int,val kind:String,val value
 
 /** UTF-16 ranges match Android/Compose selection offsets; plain text is never parsed as HTML. */
 object NoteFormatting {
-    val kinds=setOf("paragraph","bold","italic","underline","strike","color","url")
+    val kinds=setOf("paragraph","bold","italic","underline","strike","color","url","checklistId")
     val paragraphs=setOf("title","heading","subheading","body")
     val colors=setOf("default","red","orange","green","blue","purple")
     fun validUrl(value:String):Boolean=runCatching { val uri=URI(value);uri.scheme?.lowercase() in setOf("https","http")&&!uri.host.isNullOrBlank() }.getOrDefault(false)
@@ -39,13 +39,26 @@ object NoteFormatting {
             image.copy(offset=next.coerceIn(0,after.length))
         }
     }
+    fun isCheckbox(text: String, start: Int, end: Int) =
+        start > 0 && end == start + 3 && end < text.length && text[start-1] == '\n' &&
+            text[start] == '[' && text[start+1] in " xX" && text[start+2] == ']' && text[end] == ' '
+
     fun rebase(marks:List<NoteMark>,before:String,after:String):List<NoteMark> {
         if(before==after)return marks
-        val c=change(before,after);val delta=c.newEnd-c.oldEnd
+        val raw=change(before,after);val delta=raw.newEnd-raw.oldEnd
+        // Start a whole-row insertion/deletion before its shared checkbox prefix.
+        val row = before.lastIndexOf('\n', raw.start - 1) + 1
+        val longer = if (delta > 0) after else before
+        val next = row + kotlin.math.abs(delta)
+        val c = if (delta != 0 && row > 0 && row < raw.start &&
+            (raw.start == raw.oldEnd || raw.start == raw.newEnd) && marks.any { it.kind == "checklistId" } &&
+            longer[next-1] == '\n' && longer.regionMatches(next, before, row, raw.start-row))
+            Change(row,raw.oldEnd-raw.start+row,raw.newEnd-raw.start+row) else raw
         return marks.mapNotNull { m->
             if(c.oldEnd>c.start&&m.start>=c.start&&m.end<=c.oldEnd)return@mapNotNull null
             val start=when{m.start>=c.oldEnd->m.start+delta;m.start>=c.start->c.start;else->m.start}
             val end=when{m.end>c.oldEnd->m.end+delta;m.end>c.start->c.newEnd;else->m.end}
+            if(m.kind=="checklistId" && !isCheckbox(after,start,end)) return@mapNotNull null
             if(end>start) m.copy(start=start.coerceAtLeast(0),end=end.coerceAtMost(after.length)) else null
         }.filter{it.end>it.start}
     }

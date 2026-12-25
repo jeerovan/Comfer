@@ -16,6 +16,8 @@
     <string name="close">Close</string>
     <string name="applications">Apps</string>
     <string name="contacts">Contacts</string>
+    <string name="contacts_empty">No Contacts</string>
+    <string name="contacts_unavailable">Contacts unavailable</string>
     <string name="search">Search</string>
 
     <string name="requires_contact_permission">
@@ -354,6 +356,7 @@
     <string name="show_hide_status_bar">Show/Hide status bar</string>
     <string name="more_from_jeerovan">More from Jeerovan</string>
     <string name="parcel_party_subtitle">Do you like puzzles?</string>
+    <string name="panic_rush_subtitle">Can you balance on one wheel?</string>
     <string name="technews_subtitle" translatable="false">AI &amp; Tech News</string>
     <string name="fife_subtitle">Encrypted Cloud Storage</string>
     <string name="scroll_speed">Scroll Speed</string>
@@ -377,4 +380,10 @@
     <string name="sync_trust_device">Trust this device</string>
     <string name="sync_trust_explain">Enter your current 24 words once to trust this device.</string>
     <string name="sync_trust_confirm">Confirm device</string>
+    <string name="sync_device_remove">Remove device</string>
+    <string name="sync_device_remove_explain">Stop sync on this device? Unsynced edits stay encrypted there. To reconnect, use the same account and recovery phrase.</string>
+    <string name="sync_device_lost_disabled">Lost or stolen · Unavailable until Comfer can rotate recovery keys.</string>
+    <string name="sync_device_remove_retry">Could not confirm removal. Refresh Devices or try again.</string>
+    <string name="sync_removed_title">Device removed</string>
+    <string name="sync_removed_help">Your edits are still here. Open Cloud sync and reconnect with the same account and recovery phrase to view them.</string>
 </resources>

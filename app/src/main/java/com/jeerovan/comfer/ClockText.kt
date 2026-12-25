@@ -1,7 +1,10 @@
 package com.jeerovan.comfer
 
+import android.graphics.LinearGradient
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.Shader
 import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -14,6 +17,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFontFamilyResolver
 import androidx.compose.ui.semantics.semantics
@@ -51,38 +55,68 @@ internal fun rememberClockTextMeasurer(): TextMeasurer =
     // Keep this bounded and composition-owned; TextMeasurer handles font/config changes.
     rememberTextMeasurer(cacheSize = 32)
 
-/** Numerals use stable slots sized from actual ink, not a font's kerning or space glyph. */
-internal fun measureClockLine(text: String, paint: Paint, density: Float, radius: Float, angle: Float): ClockLinePlan {
-    fun ink(value: String) = Rect().also { paint.getTextBounds(value, 0, value.length, it) }
-    val characters = text.codePoints().toArray().map { String(Character.toChars(it)) }
-    val digits = characters.filter { it.codePointAt(0).let(Character::isDigit) }
-        .flatMap { digit ->
-            val zero = digit.codePointAt(0) - Character.digit(digit.codePointAt(0), 10)
-            (0..9).map { String(Character.toChars(zero + it)) }
-        }.distinct()
-    val samples = (characters.filterNot { it.isBlank() } + digits).distinct()
-    val bounds = samples.associateWith(::ink)
-    val digitWidth = digits.maxOfOrNull { max(paint.measureText(it), bounds.getValue(it).width().toFloat()) } ?: 0f
-    val cells = characters.map { char ->
-        if (char.isBlank()) ClockGlyphCell(char, paint.textSize * .22f, 0f)
-        else {
-            val b = bounds.getValue(char)
-            ClockGlyphCell(char, if (Character.isDigit(char.codePointAt(0))) digitWidth
-                else max(paint.measureText(char), b.width().toFloat()), b.exactCenterX())
+/** One font and size per clock row. Keep only the current numeral set and separators. */
+internal class ClockLineMeasurer(private val paint: Paint) {
+    private data class Ink(val bounds: Rect, val width: Float)
+    private var metrics = emptyMap<String, Ink>()
+
+    fun measure(text: String, density: Float, radius: Float, angle: Float): ClockLinePlan {
+        val characters = text.codePoints().toArray().map { String(Character.toChars(it)) }
+        val digits = characters.map { it.codePointAt(0) }.filter(Character::isDigit)
+            .map { it - Character.digit(it, 10) }.distinct()
+            .flatMap { zero -> (0..9).map { String(Character.toChars(zero + it)) } }
+        val samples = (digits + characters.filterNot { it.isBlank() }).toSet()
+        if (metrics.keys != samples) {
+            metrics = samples.associateWith { value ->
+                val bounds = Rect().also { paint.getTextBounds(value, 0, value.length, it) }
+                Ink(bounds, max(paint.measureText(value), bounds.width().toFloat()))
+            }
         }
+        val digitWidth = digits.maxOfOrNull { metrics.getValue(it).width } ?: 0f
+        val cells = characters.map { char ->
+            if (char.isBlank()) ClockGlyphCell(char, paint.textSize * .22f, 0f)
+            else {
+                val ink = metrics.getValue(char)
+                ClockGlyphCell(char, if (Character.isDigit(char.codePointAt(0))) digitWidth
+                    else ink.width, ink.bounds.exactCenterX())
+            }
+        }
+        val ascent = metrics.values.minOfOrNull { it.bounds.top.toFloat() } ?: paint.fontMetrics.ascent
+        val descent = metrics.values.maxOfOrNull { it.bounds.bottom.toFloat() } ?: paint.fontMetrics.descent
+        // Reserve room for the glass rim as well as at least one dp of visible separation.
+        val gap = max(density, paint.textSize * .04f) + density
+        val geometry = clockLineGeometry(cells, ascent, descent, gap, radius, angle)
+        val visible = geometry.glyphs.map { glyph ->
+            val b = metrics.getValue(glyph.cell.text).bounds
+            clockGlyphBounds(glyph.copy(cell = glyph.cell.copy(width = b.width().toFloat())), b.top.toFloat(), b.bottom.toFloat())
+        }
+        // Drawing mutates shader, stroke and shadow. Keep the measurement paint pristine.
+        return ClockLinePlan(Paint(paint), geometry, visible.minOfOrNull { it.top } ?: 0f,
+            visible.maxOfOrNull { it.bottom } ?: geometry.height)
     }
-    // Use the whole numeral set for stable ticks, but exclude unrelated font line padding.
-    val ascent = bounds.values.minOfOrNull { it.top.toFloat() } ?: paint.fontMetrics.ascent
-    val descent = bounds.values.maxOfOrNull { it.bottom.toFloat() } ?: paint.fontMetrics.descent
-    // Reserve room for the glass rim as well as at least one dp of visible separation.
-    val gap = max(density, paint.textSize * .04f) + density
-    val geometry = clockLineGeometry(cells, ascent, descent, gap, radius, angle)
-    val visible = geometry.glyphs.map { glyph ->
-        val b = bounds.getValue(glyph.cell.text)
-        clockGlyphBounds(glyph.copy(cell = glyph.cell.copy(width = b.width().toFloat())), b.top.toFloat(), b.bottom.toFloat())
+}
+
+/** Mutable shader transforms belong to a single clock line. The canvas applies
+ * fitting and stretching outside the original font coordinates. */
+private class ClockGlass(line: ClockLinePlan, angle: Float, colors: GlassTextColors) {
+    val matrix = Matrix()
+    val fill: Shader
+    val rim: Shader
+
+    init {
+        val radians = Math.toRadians(angle.toDouble())
+        val sine = sin(radians).toFloat()
+        val cosine = cos(radians).toFloat()
+        val metrics = line.paint.fontMetrics
+        val geometry = line.geometry
+        fun shader(stops: Array<Pair<Float, Color>>) = LinearGradient(
+            geometry.originX - metrics.ascent * sine, geometry.originY + metrics.ascent * cosine,
+            geometry.originX - metrics.descent * sine, geometry.originY + metrics.descent * cosine,
+            IntArray(stops.size) { stops[it].second.toArgb() },
+            FloatArray(stops.size) { stops[it].first }, Shader.TileMode.CLAMP)
+        fill = shader(colors.fill)
+        rim = shader(colors.rim)
     }
-    return ClockLinePlan(paint, geometry, visible.minOfOrNull { it.top } ?: 0f,
-        visible.maxOfOrNull { it.bottom } ?: geometry.height)
 }
 
 @Composable
@@ -93,6 +127,7 @@ internal fun ClockText(
     glass: Boolean = false,
     semanticText: String = time,
     heightScale: Float = 1f,
+    glassBackground: Color? = null,
 ) {
     val density = LocalDensity.current
     val resolver = LocalFontFamilyResolver.current
@@ -113,20 +148,24 @@ internal fun ClockText(
             })
         }
     }
-    val lines = remember(time, layoutId, fontPx, typeface, fontWeight, density, angle, radius) {
-        val parts = time.split(':', limit = 2)
-        val texts = when (layoutId) {
-            2 -> listOf(time.replace(":", "") to 1f)
-            3 -> listOf(parts.first() to 1f, parts.getOrElse(1) { "" } to CLOCK_MINUTE_SCALE)
-            else -> listOf(time to 1f)
-        }
-        texts.map { (text, scale) ->
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    val locales = LocalConfiguration.current.locales
+    val measurers = remember(layoutId, fontPx, typeface, fontWeight, density, locales) {
+        List(if (layoutId == 3) 2 else 1) { row ->
+            ClockLineMeasurer(Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 this.typeface = typeface
-                textSize = fontPx * scale
+                textSize = if (row == 0) fontPx else fontPx * CLOCK_MINUTE_SCALE
                 isFakeBoldText = fontWeight.weight >= FontWeight.Bold.weight && !typeface.isBold
-            }
-            measureClockLine(text, paint, density.density, radius, angle)
+            })
+        }
+    }
+    val lines = remember(time, measurers, density, angle, radius) {
+        val texts = when (layoutId) {
+            2 -> listOf(time.replace(":", ""))
+            3 -> listOf(time.substringBefore(':'), time.substringAfter(':', ""))
+            else -> listOf(time)
+        }
+        texts.mapIndexed { row, text ->
+            measurers[row].measure(text, density.density, radius, angle)
         }
     }
     val padding = with(density) { 3.dp.toPx() }
@@ -157,7 +196,11 @@ internal fun ClockText(
         }
     }
     val fixedHeight = baseFixedHeight + colonInsets.sumOf { (it.first + it.second).toDouble() }.toFloat()
-    val shadow = widgetShadowColor(color, shadowColor).let { it.copy(alpha = it.alpha * color.alpha) }
+    val finish = if (fontSize.value >= 18f) WidgetGlassFinish.Clock else WidgetGlassFinish.Detail
+    val colors = if (glass && color.alpha > 0f) remember(color, glassBackground, finish) {
+        GlassTextColors(color, glassBackground, finish)
+    } else null
+    val shadow = widgetShadowColor(colors?.ink ?: color, shadowColor).let { it.copy(alpha = it.alpha * color.alpha) }
     val straightGlass = glass && angle == 0f && radius == 0f
     val textMeasurer = rememberClockTextMeasurer()
     // Keep the original Compose paragraph painter, including its font padding, gradient
@@ -176,8 +219,12 @@ internal fun ClockText(
             }
         }
     }
-    val fill = remember(color) { Brush.verticalGradient(*widgetGlassStops(color)) }
-    val rim = remember(color) { Brush.verticalGradient(*widgetGlassStops(color, rim = true)) }
+    val brushes = if (straightGlass && colors != null) remember(colors) {
+        Brush.verticalGradient(*colors.fill) to Brush.verticalGradient(*colors.rim)
+    } else null
+    val lighting = if (!straightGlass && colors != null) remember(lines, angle, colors) {
+        lines.map { ClockGlass(it, angle, colors) }
+    } else null
     Canvas(Modifier
         // Keep a single readable time for accessibility in every visual variation.
         .semantics { this.text = AnnotatedString(semanticText) }
@@ -208,10 +255,11 @@ internal fun ClockText(
             canvas.translate(left, top + line.inkTop)
             canvas.scale(1f, applied)
             canvas.translate(0f, -line.inkTop)
-            if (straightGlass) {
+            if (brushes != null) {
                 val textShadow = if (shadow.alpha > 0f)
                     Shadow(shadow, Offset(0f, .75.dp.toPx()), 1.5.dp.toPx()) else Shadow.None
-                for (outline in listOf(false, true)) for (glyph in geometry.glyphs) {
+                // Paint the edge first so its shadow never washes over fine strokes.
+                for (outline in listOf(true, false)) for (glyph in geometry.glyphs) {
                     val paragraph = paragraphs[lineIndex].getValue(glyph.cell.text)
                     // Compose includes paragraph leading/tracking; align its baseline and
                     // center the glyph in the existing stable numeral slot.
@@ -219,9 +267,9 @@ internal fun ClockText(
                     canvas.save()
                     canvas.translate(glyph.x, glyph.y)
                     drawWithFixedColonGap(canvas, measuredColonGap.takeIf { glyph.cell.text == ":" }, applied, 0f, .65.dp.toPx()) {
-                        drawText(paragraph, brush = if (outline) rim else fill,
+                        drawText(paragraph, brush = if (outline) brushes.second else brushes.first,
                             topLeft = Offset(-glyph.cell.inkCenter - leading, -paragraph.firstBaseline),
-                            shadow = if (outline) Shadow.None else textShadow,
+                            shadow = if (outline) textShadow else Shadow.None,
                             drawStyle = if (outline) Stroke(.65.dp.toPx()) else androidx.compose.ui.graphics.drawscope.Fill)
                     }
                     canvas.restore()
@@ -230,20 +278,7 @@ internal fun ClockText(
                 top += geometry.height + line.stretchHeight * (applied - 1f) + lineGap + colonInsets[lineIndex].second
                 continue
             }
-            fun shader(rim: Boolean): android.graphics.Shader {
-                val stops = widgetGlassStops(color, rim)
-                // Match EffectTextBlock: lighting spans font ascent/descent around the
-                // original baseline and rotates with the clock, not its tight ink envelope.
-                val radians = Math.toRadians(angle.toDouble())
-                val sine = sin(radians).toFloat()
-                val cosine = cos(radians).toFloat()
-                val metrics = paint.fontMetrics
-                return android.graphics.LinearGradient(
-                    geometry.originX - metrics.ascent * sine, geometry.originY + metrics.ascent * cosine,
-                    geometry.originX - metrics.descent * sine, geometry.originY + metrics.descent * cosine,
-                    stops.map { it.second.toArgb() }.toIntArray(), stops.map { it.first }.toFloatArray(),
-                    android.graphics.Shader.TileMode.CLAMP)
-            }
+            val lineGlass = lighting?.get(lineIndex)
             paint.style = Paint.Style.FILL
             paint.color = color.toArgb()
             if (shadow.alpha > 0f) paint.setShadowLayer(1.5.dp.toPx(), 0f, .75.dp.toPx(), shadow.toArgb())
@@ -255,7 +290,7 @@ internal fun ClockText(
                     canvas.translate(glyph.x, glyph.y)
                     canvas.rotate(glyph.angle)
                     // Compensate the shader for the glyph transform so lighting stays on the line.
-                    paint.shader?.setLocalMatrix(android.graphics.Matrix().apply {
+                    if (lineGlass != null) paint.shader?.setLocalMatrix(lineGlass.matrix.apply {
                         setRotate(-glyph.angle)
                         preTranslate(-glyph.x, -glyph.y)
                     })
@@ -266,17 +301,17 @@ internal fun ClockText(
                     canvas.restore()
                 }
             }
-            paint.shader = if (glass) shader(false) else null
             if (glass) paint.alpha = 255
-            drawGlyphs()
-            if (glass) {
-                paint.clearShadowLayer()
+            if (lineGlass != null) {
                 paint.style = Paint.Style.STROKE
                 paint.strokeWidth = .65.dp.toPx()
-                paint.shader = shader(true)
+                paint.shader = lineGlass.rim
                 drawGlyphs()
+                paint.clearShadowLayer()
+                paint.style = Paint.Style.FILL
             }
-            paint.style = Paint.Style.FILL
+            paint.shader = lineGlass?.fill
+            drawGlyphs()
             paint.shader = null
             canvas.restore()
             top += geometry.height + line.stretchHeight * (applied - 1f) + lineGap + colonInsets[lineIndex].second

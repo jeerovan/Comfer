@@ -461,4 +461,6 @@
     <string name="tasks_reorder_hint">Giữ một nhiệm vụ, sau đó kéo nó để sắp xếp lại.</string>
     <string name="tasks_list_hint">Nhấn vào tên danh sách nhiệm vụ để đổi tên hoặc xoá danh sách.</string>
     <string name="module_purple">Tím</string>
+    <string name="tasks_open_failed">Không thể mở công việc. Hãy mở khóa điện thoại và kiểm tra dung lượng trống. Các công việc đã lưu chưa bị đặt lại.</string>
+    <string name="tasks_component_unavailable">Một thành phần cần cho Tác vụ hiện không dùng được. Hãy kiểm tra bản cập nhật Comfer trên Google Play. Đừng xóa dữ liệu ứng dụng.</string>
 </resources>

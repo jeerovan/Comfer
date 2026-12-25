@@ -1,10 +1,16 @@
 package com.jeerovan.comfer
 
 import android.graphics.Canvas
+import android.graphics.Bitmap
+import android.graphics.Paint
+import android.graphics.Shader
+import android.view.View
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.foundation.layout.Box
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.LocalDensity
@@ -25,6 +31,79 @@ import org.junit.Test
 
 class ClockTextCacheTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun minuteTicksReuseInkMetricsAndKeepDifferentNumeralsIndependent() {
+        var bounds = 0
+        var advances = 0
+        val paint = object : Paint(Paint.ANTI_ALIAS_FLAG) {
+            override fun getTextBounds(text: String, start: Int, end: Int, out: android.graphics.Rect) {
+                bounds++
+                super.getTextBounds(text, start, end, out)
+            }
+            override fun measureText(text: String): Float {
+                advances++
+                return super.measureText(text)
+            }
+        }.apply { textSize = 72f }
+        val measurer = ClockLineMeasurer(paint)
+        fun measure(text: String) = measurer.measure(text, 2f, 160f, 8f)
+        for ((index, value) in listOf("11:20", "١١:٢٠").withIndex()) {
+            measure(value)
+            val initial = bounds to advances
+            assertTrue(initial.first >= (index + 1) * 10)
+            val next = if (index == 0) "11:39" else "١١:٣٩"
+            val plan = measure(next)
+            assertEquals(initial, bounds to advances)
+            val fresh = ClockLineMeasurer(Paint(paint)).measure(next, 2f, 160f, 8f)
+            assertEquals(fresh.geometry, plan.geometry)
+            assertEquals(fresh.inkTop, plan.inkTop, 0f)
+            assertEquals(fresh.inkBottom, plan.inkBottom, 0f)
+        }
+    }
+
+    @Test fun transformedGlassReusesEachLinesLightingAndRefreshesAfterChanges() {
+        val time = mutableStateOf("12:34")
+        val tint = mutableStateOf(Color(0xff8b42ad))
+        val wallpaper = mutableStateOf(Color.Black)
+        val angle = mutableStateOf(15f)
+        lateinit var view: View
+        compose.setContent {
+            view = LocalView.current
+            ClockText(time.value, 3, 48.sp, tint.value, angle = angle.value, radius = 190f,
+                glass = true, glassBackground = wallpaper.value)
+        }
+        val image = compose.runOnIdle { Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888) }
+        val shaders = mutableListOf<Shader>()
+        val canvas = object : Canvas(image) {
+            override fun drawText(text: String, x: Float, y: Float, paint: Paint) {
+                paint.shader?.let { shaders.add(it) }
+                super.drawText(text, x, y, paint)
+            }
+        }
+        fun redraw(): List<Shader> = compose.runOnIdle {
+            shaders.clear()
+            view.draw(canvas)
+            assertEquals("Two lines, two digits, fill and rim", 8, shaders.size)
+            shaders.distinct().also { assertEquals("Each line owns its fill and rim", 4, it.size) }
+        }
+        try {
+            var previous = redraw()
+            assertEquals(previous, redraw())
+            fun verifyChange(change: () -> Unit) {
+                compose.runOnIdle { change() }
+                val next = redraw()
+                assertTrue(previous.none { it in next })
+                assertEquals(next, redraw())
+                previous = next
+            }
+            verifyChange { time.value = "12:35" }
+            verifyChange { angle.value = -20f }
+            verifyChange { wallpaper.value = Color.White }
+            verifyChange { tint.value = Color.Cyan }
+        } finally {
+            image.recycle()
+        }
+    }
 
     @Test fun colonDrawingRequestsTheOutlineOnlyWhenScaleChangesDotSpacing() {
         val canvas = Canvas()

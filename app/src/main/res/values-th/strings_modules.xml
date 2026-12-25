@@ -461,4 +461,6 @@
     <string name="tasks_reorder_hint">กดปุ่มเพื่อเลือกงาน แล้วลากมันไปเพื่อจัดเรียงใหม่</string>
     <string name="tasks_list_hint">คลิกที่ชื่อรายการที่ต้องทำเพื่อเปลี่ยนชื่อหรือลบรายการ</string>
     <string name="module_purple">ม่วง</string>
+    <string name="tasks_open_failed">เปิดงานไม่ได้ โปรดปลดล็อกโทรศัพท์และตรวจสอบพื้นที่ว่าง งานที่บันทึกไว้ไม่ได้ถูกรีเซ็ต</string>
+    <string name="tasks_component_unavailable">องค์ประกอบที่จำเป็นสำหรับงานไม่พร้อมใช้งาน โปรดตรวจสอบว่ามีอัปเดตสำหรับ Comfer ใน Google Play หรือไม่ อย่าล้างข้อมูลแอป</string>
 </resources>

@@ -136,4 +136,6 @@
     <string name="tasks_swipe_hint">Swipe a task sideways to delete. Undo is available.</string>
     <string name="tasks_reorder_hint">Hold a task, then drag it to reorder.</string>
     <string name="tasks_list_hint">Tap the task list name to rename or delete the list.</string>
+    <string name="tasks_open_failed">Couldn’t open Tasks. Unlock your phone and check that it has free space. Your saved tasks haven’t been reset.</string>
+    <string name="tasks_component_unavailable">A component needed for Tasks is unavailable. Check Google Play for a Comfer update. Don’t clear app data.</string>
 </resources>

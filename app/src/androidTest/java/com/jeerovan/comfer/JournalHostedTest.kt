@@ -1,6 +1,10 @@
 package com.jeerovan.comfer
 
 import androidx.test.platform.app.InstrumentationRegistry
+import android.content.Intent
+import android.os.SystemClock
+import android.view.KeyEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import android.util.Base64
 import com.jeerovan.comfer.journals.*
 import kotlinx.coroutines.runBlocking
@@ -10,6 +14,84 @@ import java.io.File
 import java.util.UUID
 
 class JournalHostedTest {
+    @Test fun maximumSizeJournalReadback() = runBlocking<Unit> {
+        val args = InstrumentationRegistry.getArguments()
+        val stage = args.getString("largeJournalStage")
+        org.junit.Assume.assumeTrue(stage in setOf("probe", "read", "edit"))
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        check(BuildConfig.DEBUG && context.packageName == "com.jeerovan.comfer.journalqa")
+        val account = PlayBillingAccount(context)
+        check(account.origin == "https://comfer-beta.tojeevansingh.workers.dev")
+        val (scope, step) = LauncherEnrollment(context, account).prepare()
+        check(scope.covered && step == EnrollmentStep.Linked && scope.account == args.getString("qaAccount"))
+        if (stage == "probe") return@runBlocking
+        val id = requireNotNull(args.getString("journalId"))
+        val marker = requireNotNull(args.getString("marker"))
+        check(marker.matches(Regex("Journal QA 8 MiB [a-f0-9]{12}")))
+        val store = JournalStore(JournalDatabase.get(context))
+        if (stage == "edit") {
+            check(store.db.rawDao().links(id).single().cloudRevision == 1L)
+            val inst = InstrumentationRegistry.getInstrumentation()
+            inst.startActivitySync(Intent(context, JournalActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            val ui = inst.uiAutomation
+            fun awaitNode(match: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo {
+                fun find(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+                    if (match(node)) return node
+                    for (i in 0 until node.childCount) {
+                        val child = node.getChild(i) ?: continue
+                        find(child)?.let { return it }
+                    }
+                    return null
+                }
+                val deadline = SystemClock.elapsedRealtime() + 45000L
+                while (SystemClock.elapsedRealtime() < deadline) {
+                    ui.rootInActiveWindow?.let { find(it) }?.let { return it }
+                    SystemClock.sleep(150)
+                }
+                error("Synthetic Journal control did not appear")
+            }
+            fun click(node: AccessibilityNodeInfo) {
+                var target: AccessibilityNodeInfo? = node
+                while (target != null && !target.isClickable) target = target.parent
+                check(target?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true)
+            }
+            click(awaitNode { it.text?.startsWith(marker) == true })
+            val field = awaitNode { it.isEditable && it.text?.startsWith(marker) == true }
+            check(field.performAction(AccessibilityNodeInfo.ACTION_FOCUS) || field.isFocused)
+            fun key(code: Int, modifiers: Int = 0) {
+                val time = SystemClock.uptimeMillis()
+                for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
+                    check(ui.injectInputEvent(KeyEvent(time, SystemClock.uptimeMillis(), action, code, 0, modifiers), true))
+                }
+            }
+            key(KeyEvent.KEYCODE_MOVE_END, KeyEvent.META_CTRL_ON)
+            val tail = awaitNode { it.isEditable && it.text?.endsWith("M") == true }
+            val end = tail.text.length
+            val selectLast = android.os.Bundle().apply {
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, end - 1)
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, end)
+            }
+            check(tail.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selectLast))
+            awaitNode { it.isEditable && it.textSelectionStart == end - 1 && it.textSelectionEnd == end }
+            inst.sendStringSync("R")
+            awaitNode { it.isEditable && it.text?.endsWith("R") == true }
+            click(awaitNode { it.contentDescription == context.getString(R.string.journal_save) })
+            // A physical device may need multiple foreground retries for a multipart upload.
+            val deadline = SystemClock.elapsedRealtime() + 8 * 60_000L
+            while (store.db.rawDao().links(id).single().cloudRevision != 2L) {
+                check(SystemClock.elapsedRealtime() < deadline) { "Confirmed maximum Journal edit did not synchronize" }
+                kotlinx.coroutines.delay(500)
+            }
+        }
+        val entry = requireNotNull(store.cloudRevision(id)).entry
+        check(entry.text.startsWith(marker))
+        val bytes = entry.text.toByteArray(Charsets.UTF_8)
+        check(bytes.size == 8 * 1024 * 1024)
+        check(EnrollmentCrypto.hex(bytes) == args.getString("sha256"))
+        val link = store.db.rawDao().links(id).single()
+        check(link.cloudRevision == args.getString("revision")!!.toLong() && link.localRevision == entry.revision)
+    }
+
     @Test fun archiveAndRestorePreserveTheAuthoredDay() = runBlocking<Unit> {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         org.junit.Assume.assumeTrue(context.packageName=="com.jeerovan.comfer.journalqa" && BuildConfig.DEBUG)

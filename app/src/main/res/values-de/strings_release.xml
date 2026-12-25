@@ -343,4 +343,9 @@
     <string name="backup_error_access">Der Zugriff wurde verweigert. Wählen Sie die Datei oder den Ordner erneut aus und gewähren Sie Zugriff.</string>
     <string name="weather_enable_location">Standort aktivieren</string>
     <string name="weather_location_unavailable">Standort nicht verfügbar</string>
+    <string name="notification_access_prompt_title">Keine Benachrichtigung verpassen</string>
+    <string name="notification_access_prompt_body">Erlaube Comfer, deine Benachrichtigungen zu lesen. So siehst du sie und die App-Abzeichen auf dem Startbildschirm und kannst sie im Posteingang verwalten. Wähle in den Android-Einstellungen Comfer und aktiviere den Benachrichtigungszugriff.</string>
+    <string name="notification_access_enable">Zugriff aktivieren</string>
+    <string name="notification_access_later">Vielleicht später</string>
+    <string name="weather_setup_body">Sieh die aktuelle Temperatur auf dem Startbildschirm. Comfer nutzt deinen ungefähren Standort, um das Wetter vor Ort von Open-Meteo abzurufen.</string>
 </resources>

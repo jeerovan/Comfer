@@ -17,6 +17,8 @@
     <string name="close">Kapat</string>
     <string name="applications">Uygulamalar</string>
     <string name="contacts">Kişiler</string>
+    <string name="contacts_empty">Kişi yok</string>
+    <string name="contacts_unavailable">Kişilere erişilemiyor</string>
     <string name="search">Ara</string>
 
     <string name="requires_contact_permission">
@@ -317,6 +319,7 @@
     <string name="show_hide_status_bar">Durum çubuğunu göster/gizle</string>
     <string name="more_from_jeerovan">Jeerovan\'dan Daha Fazla Uygulama</string>
     <string name="parcel_party_subtitle">Bulmacaları sever misin?</string>
+    <string name="panic_rush_subtitle">Tek tekerlek üzerinde dengede kalabilir misin?</string>
     <string name="fife_subtitle">Şifrelenmiş Bulut Depolama</string>
     <string name="scroll_speed">Kaydırma hızı</string>
     <string name="title_glass_effect">Cam efekti</string>

@@ -35,7 +35,31 @@ object AppIconCache {
     private data class Entry(val state: Drawable.ConstantState, val sizeKib: Int)
 
     private class IconLru(capacity: Int) : LruCache<Key, Entry>(capacity) {
+        // LauncherApps callbacks run on Main. Index only resident keys so invalidating one
+        // package never has to copy the LRU or hash unrelated components and split paths.
+        // All mutations (including resize and eviction) hold AppIconCache's monitor.
+        private val byPackage = HashMap<String, MutableSet<Key>>()
+
         override fun sizeOf(key: Key, value: Entry) = value.sizeKib
+
+        fun store(key: Key, entry: Entry) {
+            byPackage.getOrPut(key.packageName) { HashSet() }.add(key)
+            put(key, entry)
+        }
+
+        override fun entryRemoved(evicted: Boolean, key: Key, oldValue: Entry, newValue: Entry?) {
+            if (newValue != null) return // Replacement keeps the same key.
+            val keys = byPackage[key.packageName] ?: return
+            keys.remove(key)
+            if (keys.isEmpty()) byPackage.remove(key.packageName)
+        }
+
+        fun removeProfile(packageName: String, userHash: Int) {
+            // Copy only matches before remove() calls entryRemoved on this same index.
+            byPackage[packageName]?.filter { it.userHash == userHash }?.forEach { remove(it) }
+        }
+
+        fun packages(): Set<String> = byPackage.keys.toSet()
     }
 
     private val quick = IconLru(QUICK_LIMIT_KIB)
@@ -49,7 +73,7 @@ object AppIconCache {
     // APK paths and current configuration. Quick's separate tier is already protected.
     @Synchronized
     internal fun drawerPackagesInCache(): Set<String> =
-        other.snapshot().keys.mapTo(HashSet()) { it.packageName }
+        other.packages()
 
     @Synchronized
     internal fun preferQuick(keys: List<Key>) {
@@ -61,7 +85,7 @@ object AppIconCache {
         preferred.forEach { key ->
             other.get(key)?.takeIf { it.sizeKib <= QUICK_LIMIT_KIB }?.let {
                 other.remove(key)
-                quick.put(key, it)
+                quick.store(key, it)
             }
         }
         other.resize(CACHE_SIZE_KIB - quick.size())
@@ -125,10 +149,10 @@ object AppIconCache {
     private fun put(key: Key, entry: Entry) {
         if (key in quickKeys && entry.sizeKib <= QUICK_LIMIT_KIB) {
             other.remove(key)
-            quick.put(key, entry)
+            quick.store(key, entry)
             other.resize(CACHE_SIZE_KIB - quick.size())
         } else if (entry.sizeKib <= other.maxSize()) {
-            other.put(key, entry)
+            other.store(key, entry)
         }
     }
 
@@ -147,9 +171,9 @@ object AppIconCache {
 
     private fun removePackages(packages: Set<String>, userHash: Int) {
         revision++
-        for (cache in listOf(quick, other)) {
-            cache.snapshot().keys.filter { it.userHash == userHash && it.packageName in packages }
-                .forEach(cache::remove)
+        for (packageName in packages) {
+            quick.removeProfile(packageName, userHash)
+            other.removeProfile(packageName, userHash)
         }
         other.resize(CACHE_SIZE_KIB - quick.size())
     }

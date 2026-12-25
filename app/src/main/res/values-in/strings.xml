@@ -16,6 +16,8 @@
     <string name="close">Tutup</string>
     <string name="applications">Aplikasi</string>
     <string name="contacts">Kontak</string>
+    <string name="contacts_empty">Tidak ada kontak</string>
+    <string name="contacts_unavailable">Kontak tidak tersedia</string>
     <string name="search">Cari</string>
 
     <string name="requires_contact_permission">
@@ -319,6 +321,7 @@
     <string name="show_hide_status_bar">Tampilkan/Sembunyikan bilah status</string>
     <string name="more_from_jeerovan">Aplikasi lainnya dari Jeerovan</string>
     <string name="parcel_party_subtitle">Apakah Anda suka teka-teki?</string>
+    <string name="panic_rush_subtitle">Bisa menjaga keseimbangan di satu roda?</string>
     <string name="fife_subtitle">Penyimpanan Cloud Terenkripsi</string>
     <string name="scroll_speed">Kecepatan gulir</string>
     <string name="title_glass_effect">Efek kaca</string>

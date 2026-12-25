@@ -1,0 +1,62 @@
+{
+  "account": "00000000-0000-4000-8000-000000000001",
+  "generation": "00000000-0000-4000-8000-000000000002",
+  "root": {
+    "ownershipPublicKey": "wmFK_eGjNGUXtNaVaGs3znSyX88b2vRXpo2Or0aFZew",
+    "masterEnvelope": {
+      "version": 1,
+      "algorithm": "xchacha20poly1305-ietf",
+      "keyEpoch": 2,
+      "nonce": "gzZhRPj5uhye3Vz1Zo7r8iIOEUNxpjiS",
+      "ciphertext": "FePQQ6TTlOhwnJWxLJQ0RPgg72nZFT3_N6VKtaArdc82rur5rlHcrJsEKORtkn76"
+    },
+    "identityEnvelope": {
+      "version": 1,
+      "algorithm": "xchacha20poly1305-ietf",
+      "keyEpoch": 2,
+      "nonce": "22j8VT-gVjpvhQGgSNs4Cgkv5ac6Kiw0",
+      "ciphertext": "1_xD00EwUnbUz0Z7uu_l-IgmAZ3r7m_6WDW0YvZZVbjAXg98TLE13ap95Ft9sDxT"
+    },
+    "previousMasterEnvelopes": [
+      {
+        "version": 1,
+        "algorithm": "xchacha20poly1305-ietf",
+        "keyEpoch": 1,
+        "nonce": "vam8liQu4LYq3Z-QxuYIzokuQOiqYB81",
+        "ciphertext": "Kwc_RMhiVVwKGTDY3ei14832lLIUSnqV-WKahWb_zZUS2ObbVaIkcLxguaYihFlM"
+      }
+    ]
+  },
+  "before": {
+    "descriptor": {
+      "objectId": "00000000-0000-4000-8000-000000000004",
+      "size": 18,
+      "sha256": "62430d3f3679246c93ce7b5692ac5f7665b95665a2dce018d6272e61947cb944",
+      "nonce": "mZ-uy4CDFiM9_k60Ju_DAQ7gti5IzvhM",
+      "key": {
+        "version": 1,
+        "algorithm": "xchacha20poly1305-ietf",
+        "keyEpoch": 1,
+        "nonce": "FHUj17fxRzB5SFXkK7HoCmKhxoqA2Cyy",
+        "ciphertext": "RUZvqdWGN3e-mpRmnIpNkg5UuzeHTjzFHlPSu0la1SyytM9cRNyzqorZdwZ6u0G4"
+      }
+    },
+    "bytes": "IG6oFsN0YtFqef6ckkDDGf4q"
+  },
+  "after": {
+    "descriptor": {
+      "objectId": "00000000-0000-4000-8000-000000000003",
+      "size": 18,
+      "sha256": "9abba5d1f8c80c5104884003f39338b4b5fadfc95a97434043372f7f6f351f77",
+      "nonce": "MUzpdgKDaQAH6ZXORJ95TesZiapFoR2a",
+      "key": {
+        "version": 1,
+        "algorithm": "xchacha20poly1305-ietf",
+        "keyEpoch": 2,
+        "nonce": "l8-6CorUHtTEzNpFOZbP5e-wzVzWFXTy",
+        "ciphertext": "_hdPMq2GE0c5FV1CitLj7zEr47zu-EvGtUCqig272q54neIuJqwGjK6-U-QEWgW7"
+      }
+    },
+    "bytes": "lZ1Z4Dleh1oFaO7bXsxrKOdk"
+  }
+}

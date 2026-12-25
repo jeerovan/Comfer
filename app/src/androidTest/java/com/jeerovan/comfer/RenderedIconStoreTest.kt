@@ -1,22 +1,199 @@
 package com.jeerovan.comfer
 
+import android.content.ComponentCallbacks2
 import android.database.sqlite.SQLiteDatabase
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.BitmapDrawable
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertSame
 import org.junit.Test
 import org.junit.Assert.assertTrue
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class RenderedIconStoreTest {
+    @Suppress("DEPRECATION")
+    @Test fun pressureTrimReleasesIconsWithoutDiscardingVisibleOrPersistedArtwork() = runBlocking {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        check(context.packageName.endsWith(".notificationtest"))
+        val app = context.applicationContext as ComferApp
+        val pkg = "comfer.test.trim.fixture"
+        val key = RenderedIconKey(pkg, 0, "trim")
+        val rawKey = AppIconCache.Key(pkg, "$pkg/.Main", 0)
+        val held = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLUE) }
+        suspend fun read() = checkNotNull(RenderedIconCache.obtain(context, key, 64) {
+            error("A memory trim must preserve the on-disk icon")
+        })
+        RenderedIconCache.remove(context, setOf(pkg), null)
+        try {
+            AppIconCache.getOrLoad(rawKey, context.resources) { BitmapDrawable(context.resources, held) }
+            assertSame(held, RenderedIconCache.obtain(context, key, 64) { held })
+            instrumentation.runOnMainSync { app.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) }
+            assertNotNull(AppIconCache.getIcon(rawKey, context.resources))
+            assertSame(held, read())
+
+            // ActivityManager rejects BACKGROUND for foreground instrumentation.
+            // Confirm actual dispatch independently of either cache.
+            val delivered = CountDownLatch(1)
+            val observer = object : ComponentCallbacks2 {
+                override fun onConfigurationChanged(newConfig: android.content.res.Configuration) = Unit
+                override fun onLowMemory() = Unit
+                override fun onTrimMemory(level: Int) {
+                    if (level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) delivered.countDown()
+                }
+            }
+            app.registerComponentCallbacks(observer)
+            try {
+                val result = instrumentation.uiAutomation.executeShellCommand(
+                    "am send-trim-memory ${context.packageName} RUNNING_CRITICAL")
+                val output = ParcelFileDescriptor.AutoCloseInputStream(result).bufferedReader().use { it.readText() }
+                assertTrue(output, output.isBlank())
+                assertTrue("Android did not deliver trim", delivered.await(3, TimeUnit.SECONDS))
+                instrumentation.waitForIdleSync()
+            } finally {
+                app.unregisterComponentCallbacks(observer)
+            }
+            assertTrue("Drawable cache survived trim", AppIconCache.getIcon(rawKey, context.resources) == null)
+            val restored = read()
+            assertNotSame(held, restored)
+            assertEquals(Color.BLUE, held.getPixel(0, 0))
+            assertEquals(Color.BLUE, restored.getPixel(0, 0))
+            assertSame(restored, read())
+            AppIconCache.getOrLoad(rawKey, context.resources) { BitmapDrawable(context.resources, restored) }
+            instrumentation.runOnMainSync { app.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) }
+            assertTrue(AppIconCache.getIcon(rawKey, context.resources) == null)
+            assertNotSame(restored, read())
+            assertEquals(Color.BLUE, restored.getPixel(0, 0))
+        } finally {
+            AppIconCache.removePackage(pkg, 0)
+            RenderedIconCache.remove(context, setOf(pkg), null)
+        }
+    }
+
+    @Test fun pendingUsageSurvivesCancellationAndPrecedesEvictionWithoutRevivingRemovedIcons() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        check(context.packageName.endsWith(".notificationtest"))
+        val pkg = "comfer.test.usage.fixture"
+        val key = RenderedIconKey(pkg, 0, "original")
+        val other = key.copy(profile = 1)
+        suspend fun seed(id: RenderedIconKey) {
+            checkNotNull(RenderedIconCache.obtain(context, id, 32) {
+                Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888)
+            })
+        }
+        suspend fun hit() = checkNotNull(RenderedIconCache.obtain(context, key, 32) {
+            error("Usage accounting must not require new artwork")
+        })
+        RenderedIconCache.remove(context, setOf(pkg), null)
+        try {
+            seed(key)
+            val file = File(context.cacheDir, "launcher-icons-v1.db")
+            SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+                fun age() {
+                    db.execSQL("UPDATE icons SET used=0 WHERE pkg=? AND profile=0", arrayOf(pkg))
+                    RenderedIconCache.releaseMemory()
+                }
+                fun used(profile: Int = 0) = db.rawQuery(
+                    "SELECT used FROM icons WHERE pkg=? AND profile=?", arrayOf(pkg, profile.toString())
+                ).use { if (it.moveToFirst()) it.getLong(0) else null }
+
+                age()
+                RenderedIconCache.batchUsage(context) {
+                    hit()
+                    assertEquals(0L, used())
+                    seed(other)
+                    assertTrue("Prior disk hit must count before insertion", checkNotNull(used()) > 0)
+                }
+                val otherTime = used(1)
+                age()
+                val staged = CompletableDeferred<Unit>()
+                val scan = launch {
+                    RenderedIconCache.batchUsage(context) {
+                        hit()
+                        staged.complete(Unit)
+                        awaitCancellation()
+                    }
+                }
+                withTimeout(10_000) { staged.await() }
+                scan.cancelAndJoin()
+                assertTrue("Cancelled scan lost usage", checkNotNull(used()) > 0)
+                age()
+                hit()
+                assertTrue("Standalone read was left buffered", checkNotNull(used()) > 0)
+                age()
+                RenderedIconCache.batchUsage(context) {
+                    hit()
+                    RenderedIconCache.remove(context, setOf(pkg), 0)
+                }
+                assertTrue(used() == null)
+                assertEquals(otherTime, used(1))
+            }
+        } finally {
+            RenderedIconCache.remove(context, setOf(pkg), null)
+        }
+    }
+
+    @Test fun usageWriteFailureKeepsBothIconsAndRetriesAfterTrim() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        check(context.packageName.endsWith(".notificationtest"))
+        val pkg = "comfer.test.usage.failure"
+        val keys = (0..1).map { RenderedIconKey(pkg, it, "art") }
+        RenderedIconCache.remove(context, setOf(pkg), null)
+        try {
+            for (key in keys) {
+                checkNotNull(RenderedIconCache.obtain(context, key, 32) {
+                    Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888)
+                })
+            }
+            suspend fun readBoth() {
+                RenderedIconCache.releaseMemory()
+                RenderedIconCache.batchUsage(context) {
+                    for (key in keys) {
+                        assertNotNull(RenderedIconCache.obtain(context, key, 32) {
+                            error("A timestamp failure must not invalidate cached artwork")
+                        })
+                    }
+                }
+            }
+            val file = File(context.cacheDir, "launcher-icons-v1.db")
+            SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+                fun touched() = db.rawQuery(
+                    "SELECT count(*) FROM icons WHERE pkg=? AND used>0", arrayOf(pkg)
+                ).use { check(it.moveToFirst()); it.getInt(0) }
+                db.execSQL("UPDATE icons SET used=0 WHERE pkg=?", arrayOf(pkg))
+                db.execSQL("CREATE TRIGGER fail_fixture_usage BEFORE UPDATE OF used ON icons " +
+                    "WHEN OLD.pkg='$pkg' AND OLD.profile=1 BEGIN SELECT RAISE(ABORT, 'fixture'); END")
+                try {
+                    readBoth()
+                    assertEquals("Both touches must roll back", 0, touched())
+                } finally {
+                    db.execSQL("DROP TRIGGER fail_fixture_usage")
+                }
+                readBoth()
+                assertEquals(2, touched())
+            }
+        } finally {
+            RenderedIconCache.remove(context, setOf(pkg), null)
+        }
+    }
+
     @Test fun onDiskAppearanceIsProfileScopedAndDamagedArtworkCanBeRebuilt() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         check(context.packageName.endsWith(".notificationtest"))

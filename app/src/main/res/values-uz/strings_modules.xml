@@ -461,4 +461,6 @@
     <string name="tasks_reorder_hint">Maqsadni ushlab turing, so‘ngra uni qayta tartiblash uchun silkiting.</string>
     <string name="tasks_list_hint">Maqsadlar ro‘yxatini qayta nomlash yoki o‘chirib tashlash uchun ro‘yxat nomiga bosing.</string>
     <string name="module_purple">Binafsha</string>
+    <string name="tasks_open_failed">Vazifalarni ochib boʻlmadi. Telefon qulfini oching va boʻsh joyni tekshiring. Saqlangan vazifalar asliga qaytarilmadi.</string>
+    <string name="tasks_component_unavailable">Vazifalar uchun kerakli komponent mavjud emas. Google Play orqali Comfer uchun yangilanish borligini tekshiring. Ilova maʼlumotlarini oʻchirmang.</string>
 </resources>

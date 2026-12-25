@@ -461,4 +461,6 @@
     <string name="tasks_reorder_hint">Утримуйте задачу, а потім перетягніть її, щоб змінити порядок.</string>
     <string name="tasks_list_hint">Натисніть назву списку завдань, щоб перейменувати або вилучити список.</string>
     <string name="module_purple">Пурпуровий</string>
+    <string name="tasks_open_failed">Не вдалося відкрити завдання. Розблокуйте телефон і перевірте вільне місце. Збережені завдання не скинуто.</string>
+    <string name="tasks_component_unavailable">Компонент, необхідний для роботи із завданнями, недоступний. Перевірте наявність оновлень Comfer у Google Play. Не видаляйте дані застосунку.</string>
 </resources>

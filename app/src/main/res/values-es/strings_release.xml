@@ -343,4 +343,9 @@
     <string name="backup_error_access">El acceso fue denegado. Seleccione el archivo o carpeta de nuevo y permita el acceso.</string>
     <string name="weather_enable_location">Activar ubicación</string>
     <string name="weather_location_unavailable">Ubicación no disponible</string>
+    <string name="notification_access_prompt_title">No te pierdas ninguna notificación</string>
+    <string name="notification_access_prompt_body">Permite que Comfer lea tus notificaciones para verlas en la pantalla de inicio, consultar las insignias de las apps y gestionarlas en la bandeja de entrada. En los ajustes de Android, elige Comfer y activa el acceso a las notificaciones.</string>
+    <string name="notification_access_enable">Activar acceso</string>
+    <string name="notification_access_later">Quizás más tarde</string>
+    <string name="weather_setup_body">Consulta la temperatura actual en la pantalla de inicio. Comfer usa tu ubicación aproximada para obtener el tiempo local de Open-Meteo.</string>
 </resources>

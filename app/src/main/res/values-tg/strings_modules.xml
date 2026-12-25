@@ -461,4 +461,6 @@
     <string name="tasks_reorder_hint">Масъаларо нигоҳ доред, сипас барои тағир додани тартибот онро кашола кунед.</string>
     <string name="tasks_list_hint">Барои иваз кардани ном ё нест кардани рӯйхат, ба номи рӯйхати масъалаҳо ангушт занед.</string>
     <string name="module_purple">Арғувонӣ</string>
+    <string name="tasks_open_failed">Вазифаҳоро кушода натавонистем. Қулфи телефонро кушоед ва ҷойи холиро санҷед. Вазифаҳои захирашуда аз нав танзим нашудаанд.</string>
+    <string name="tasks_component_unavailable">Яке аз ҷузъҳои зарурӣ барои вазифаҳо дастрас нест. Дар Google Play санҷед, ки оё барои Comfer навсозӣ ҳаст. Маълумоти барномаро тоза накунед.</string>
 </resources>

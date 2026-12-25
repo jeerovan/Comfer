@@ -4,10 +4,14 @@ import android.appwidget.AppWidgetHost
 import android.appwidget.AppWidgetHostView
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProviderInfo
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.os.Handler
 import android.os.ParcelFileDescriptor
 import android.os.Looper
 import androidx.activity.compose.setContent
@@ -48,6 +52,122 @@ class WidgetProviderRecoveryTest {
         ParcelFileDescriptor.AutoCloseInputStream(
             InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command)
         ).use { it.readBytes() }
+    }
+
+    private class PackageContext(base: Context, val beforeRegister: () -> Unit) : ContextWrapper(base) {
+        val calls = CopyOnWriteArrayList<String>()
+        @Volatile private var listener: BroadcastReceiver? = null
+
+        private fun record(action: String) {
+            calls += "$action on " + if (Looper.myLooper() == Looper.getMainLooper()) "Main" else "worker"
+        }
+
+        private fun register(receiver: BroadcastReceiver?, filter: IntentFilter?, call: () -> Intent?): Intent? {
+            if (filter?.hasAction(Intent.ACTION_PACKAGE_CHANGED) != true || !filter.hasDataScheme("package")) return call()
+            beforeRegister()
+            return call().also {
+                listener = receiver
+                record("register")
+            }
+        }
+
+        override fun registerReceiver(receiver: BroadcastReceiver?, filter: IntentFilter?,
+            permission: String?, scheduler: Handler?): Intent? =
+            register(receiver, filter) { super.registerReceiver(receiver, filter, permission, scheduler) }
+
+        override fun registerReceiver(receiver: BroadcastReceiver?, filter: IntentFilter?,
+            permission: String?, scheduler: Handler?, flags: Int): Intent? =
+            register(receiver, filter) { super.registerReceiver(receiver, filter, permission, scheduler, flags) }
+
+        override fun unregisterReceiver(receiver: BroadcastReceiver?) {
+            super.unregisterReceiver(receiver)
+            if (receiver === listener) record("remove")
+        }
+    }
+
+    private fun ActivityScenario<GuideActivity>.mountPanel(queries: AtomicInteger, beforeRegister: () -> Unit = {}): PackageContext {
+        check(context.packageName.endsWith(".notificationtest"))
+        lateinit var observed: PackageContext
+        val host = AppWidgetHost(context, 22060)
+        val manager = AppWidgetManager.getInstance(context)
+        onActivity { activity ->
+            observed = PackageContext(activity, beforeRegister)
+            activity.setContent {
+                CompositionLocalProvider(LocalContext provides observed) {
+                    ComferTheme {
+                        WidgetHostScreen(Modifier.fillMaxSize(), manager, host, "listener-test", 4, {}, {},
+                            providerInventoryLoader = {
+                                getWidgetProviderInventory(it)?.also { queries.incrementAndGet() }
+                            })
+                    }
+                }
+            }
+        }
+        return observed
+    }
+
+    @Test fun panelRegistersAndRemovesPackageListenerOffMain() {
+        val queries = AtomicInteger()
+        ActivityScenario.launch(GuideActivity::class.java).use { scenario ->
+            val observed = scenario.mountPanel(queries)
+            compose.waitUntil(10_000) { queries.get() > 0 && observed.calls.isNotEmpty() }
+            // Change a test-only service to get a real, system-sent PACKAGE_CHANGED.
+            val pm = context.packageManager
+            val component = ComponentName(context, QuotaFixtureService::class.java)
+            val previous = pm.getComponentEnabledSetting(component)
+            val next = if (previous == PackageManager.COMPONENT_ENABLED_STATE_DISABLED)
+                PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+            val before = queries.get()
+            try {
+                pm.setComponentEnabledSetting(component, next, PackageManager.DONT_KILL_APP)
+                compose.waitUntil(20_000) { queries.get() > before }
+            } finally {
+                pm.setComponentEnabledSetting(component, previous, PackageManager.DONT_KILL_APP)
+            }
+            scenario.onActivity { it.setContent {} }
+            compose.waitUntil(10_000) { observed.calls.size >= 2 }
+            assertEquals(listOf("register on worker", "remove on worker"), observed.calls)
+        }
+    }
+
+    @Test fun panelClosedDuringRegistrationReleasesLateListenerWithoutRefreshing() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val queries = AtomicInteger()
+        ActivityScenario.launch(GuideActivity::class.java).use { scenario ->
+            val observed = scenario.mountPanel(queries) {
+                entered.countDown()
+                check(release.await(15, TimeUnit.SECONDS))
+            }
+            try {
+                compose.waitUntil(10_000) { entered.count == 0L }
+                scenario.onActivity { it.setContent {} }
+                compose.waitForIdle()
+            } finally {
+                release.countDown()
+            }
+            compose.waitUntil(10_000) { observed.calls.size >= 2 }
+            assertEquals(listOf("register on worker", "remove on worker"), observed.calls)
+            assertEquals(0, queries.get())
+        }
+    }
+
+    @Test fun unavailablePackageListenerStillLoadsAndRetriesOnResume() {
+        val attempts = AtomicInteger()
+        val queries = AtomicInteger()
+        ActivityScenario.launch(GuideActivity::class.java).use { scenario ->
+            val observed = scenario.mountPanel(queries) {
+                if (attempts.incrementAndGet() == 1) throw SecurityException("controlled listener failure")
+            }
+            compose.waitUntil(10_000) { queries.get() == 1 }
+            assertTrue(observed.calls.isEmpty())
+            scenario.moveToState(Lifecycle.State.CREATED)
+            scenario.moveToState(Lifecycle.State.RESUMED)
+            compose.waitUntil(10_000) { queries.get() == 2 && observed.calls.isNotEmpty() }
+            scenario.onActivity { it.setContent {} }
+            compose.waitUntil(10_000) { observed.calls.size >= 2 }
+            assertEquals(listOf("register on worker", "remove on worker"), observed.calls)
+        }
     }
 
     @Test fun visiblePickerUsesLatestResumeAndReopensWithoutReloadingLabels() {

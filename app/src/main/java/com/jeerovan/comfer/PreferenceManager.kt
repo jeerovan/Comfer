@@ -32,6 +32,15 @@ import kotlinx.coroutines.sync.withLock
 internal fun preferencesToSnapshot(data: Preferences): Map<String, String> =
     data.asMap().mapKeys { (key, _) -> key.name }.mapValues { (_, value) -> value.toString() }
 
+internal const val DEFAULT_AUTO_WALLPAPERS = true
+
+internal fun Map<String, String>.useAutomaticWallpapers(default: Boolean = DEFAULT_AUTO_WALLPAPERS): Boolean {
+    if (this[PreferenceManager.BATTERY_SAVER_MODE] == "true") return false
+    // Older installs could select Monochrome without ever writing the automatic switch.
+    return this[PreferenceManager.AUTO_WALLPAPER]?.toBooleanStrictOrNull()
+        ?: (default && this[PreferenceManager.MONOCHROME] != "true")
+}
+
 object PreferenceManager {
     const val PREF_BACKGROUND_IMAGE = "background_image"
     const val KEY_WALLPAPER_MOTION = "wallpaper_motion"
@@ -49,6 +58,9 @@ object PreferenceManager {
     const val QUICK_APPS_LAYOUT = "quick_apps_layout"
     const val APP_DRAWER_LAYOUT = "app_drawer_layout"
     const val CUSTOM_WIDGETS = "custom_widgets"
+    const val SHOW_WEATHER_WIDGET = "show_weather_widget"
+    // Device-local handoff from the guided Inbox to the next visible Home.
+    const val PENDING_WEATHER_OFFER = "pending_weather_offer"
     const val WALLPAPER_DIRECTORY = "wallpaper_directory"
     const val WALLPAPER_FREQUENCY = "wallpaper_frequency"
     const val WALLPAPER_LAST_SUCCESS = "wallpaper_last_success"
@@ -66,6 +78,8 @@ object PreferenceManager {
     const val WALLPAPER_TEXT_FG = "wallpaper_text_fg"
     const val WALLPAPER_TEXT_BG = "wallpaper_text_bg"
     const val WALLPAPER_GLASS_TINT = "wallpaper_glass_tint"
+    const val WALLPAPER_WIDGET_BACKDROP = "wallpaper_widget_backdrop"
+    internal const val WALLPAPER_LOCAL_PALETTE = "wallpaper_local_palette"
     const val AUTO_WALLPAPER = "auto_wallpaper"
     const val MONOCHROME = "monochrome"
     const val APP_UPDATE_PROMPT_TIME = "app_update_prompt_time"
@@ -104,13 +118,14 @@ object PreferenceManager {
             for (signal in writeSignal) {
                 delay(50)
                 StartupCoordinator.awaitReady()
-                val batch = synchronized(pendingWriteLock) {
-                    pendingWrites.toMap().also { pendingWrites.clear() }
-                }
-                if (batch.isEmpty()) continue
-                val context = batch.values.first().context
+                var batch = emptyMap<String, PendingWrite>()
                 try {
                     dataStoreWriteMutex.withLock {
+                        batch = synchronized(pendingWriteLock) {
+                            pendingWrites.toMap().also { pendingWrites.clear() }
+                        }
+                        if (batch.isEmpty()) return@withLock
+                        val context = batch.values.first().context
                         val currentGeneration = writeGeneration
                         val validBatch = batch.filterValues {
                             it.generation == currentGeneration
@@ -126,6 +141,9 @@ object PreferenceManager {
                                     }
                                 }
                             }
+                            if (BuildConfig.COMFER_LAYOUT_SYNC && validBatch.keys.any {
+                                it in LauncherLayout.keys || it == LauncherLayoutActivation.LOCAL_LOCALE
+                            }) (context.applicationContext as? ComferApp)?.requestHomeEditSync()
                             synchronized(pendingWriteLock) {
                                 validBatch.forEach { (key, write) ->
                                     // Normal writes already updated the snapshot. Replaying
@@ -192,7 +210,48 @@ object PreferenceManager {
     }
 
     internal fun snapshotForBackup(): Map<String, String> =
-        snapshot.filterKeys { it != PREFS_MIGRATED_FLAG }
+        snapshot.filterKeys {
+            it != PREFS_MIGRATED_FLAG && it != LauncherLayoutActivation.LOCAL_LOCALE && it != PENDING_WEATHER_OFFER
+        }
+
+    /** Serialize with the normal writer. Leave device-only preferences and
+     * writes queued after the switch alone, including during startup recovery. */
+    internal suspend fun patchHome(
+        context: Context, values: Map<String, String>,
+        requested: Set<String> = LauncherLayout.restoredKeys + LauncherLayoutActivation.PENDING_LOCALE + LauncherLayoutActivation.LOCAL_LOCALE,
+        expected: Map<String, String?>? = null,
+    ) {
+        dataStoreWriteMutex.withLock {
+            val (keys, displaced) = synchronized(pendingWriteLock) {
+                // A user edit that raced a download wins over its stale observation.
+                val keys = requested.filterTo(mutableSetOf()) {
+                    expected == null || it !in expected || snapshot[it] == expected[it]
+                }
+                keys to pendingWrites.filterKeys { it in keys }.also { pendingWrites.keys.removeAll(keys) }
+            }
+            try {
+                context.settingsDataStore.edit { prefs ->
+                    keys.forEach { key ->
+                        val name = stringPreferencesKey(key)
+                        val value = values[key]
+                        if (value == null) prefs.remove(name) else prefs[name] = value
+                    }
+                }
+                synchronized(pendingWriteLock) {
+                    synchronized(snapshotLock) {
+                        val owned = keys - pendingWrites.keys
+                        snapshot = (snapshot - owned) + values.filterKeys { it in owned }
+                    }
+                }
+            } catch (failure: Throwable) {
+                synchronized(pendingWriteLock) {
+                    displaced.forEach { (key, value) -> pendingWrites.putIfAbsent(key, value) }
+                }
+                writeSignal.trySend(Unit)
+                throw failure
+            }
+        }
+    }
 
     internal suspend fun replaceSnapshot(
         context: Context,
@@ -264,8 +323,9 @@ object PreferenceManager {
         val milliseconds = System.currentTimeMillis()
         val millisecondsString = milliseconds.toString()
         val dummyName = CommonUtil.randomCode(millisecondsString,20)
-        setString(context,DUMMY_NAME,dummyName)
-        setQuickAppsLayout(context,"circular")
+        if (getDummyName(context).isNullOrEmpty()) setString(context, DUMMY_NAME, dummyName)
+        // No inventory yet does not mean no user settings. getQuickAppsLayout
+        // already supplies circular when the owner has no saved preference.
     }
     fun isLightHour(context: Context): Boolean {
         if (isBatterySaver(context)) {
@@ -277,6 +337,21 @@ object PreferenceManager {
         }
     }
     // on IO
+    // Only folder imports use immutable content-addressed names. A restored file,
+    // queued selection or cloud image may be replaced at the same path.
+    private val localPhoto by lazy { Regex("local-[0-9a-f]{64}\\.image") }
+    private val paletteKeys = listOf(
+        WALLPAPER_LIGHT_BG, WALLPAPER_LIGHT_FG, WALLPAPER_DARK_BG, WALLPAPER_DARK_FG,
+        WALLPAPER_TEXT_BG, WALLPAPER_TEXT_FG, WALLPAPER_GLASS_TINT, WALLPAPER_WIDGET_BACKDROP,
+    )
+
+    internal fun hasLocalPalette(context: Context, image: File): Boolean {
+        val prefs = snapshot
+        return image.name == prefs[WALLPAPER_LOCAL_PALETTE] &&
+            image.parentFile == context.filesDir && localPhoto.matches(image.name) &&
+            paletteKeys.all { prefs[it]?.toIntOrNull() != null }
+    }
+
     fun setThemedColors(context: Context,
                         lightBg:Int,
                         lightFg:Int,
@@ -284,7 +359,11 @@ object PreferenceManager {
                         darkFg:Int,
                         textFg:Int,
                         textBg:Int,
-                        glassTint: Int? = null){
+                        glassTint: Int? = null,
+                        widgetBackdrop: Int? = null,
+                        source: File? = null){
+        // Invalidate first so an interrupted write cannot certify a partial replacement.
+        if (snapshot.containsKey(WALLPAPER_LOCAL_PALETTE)) clear(context, WALLPAPER_LOCAL_PALETTE)
         setInt(context,WALLPAPER_LIGHT_FG,lightFg)
         setInt(context,WALLPAPER_LIGHT_BG,lightBg)
         setInt(context,WALLPAPER_DARK_FG,darkFg)
@@ -292,6 +371,10 @@ object PreferenceManager {
         setInt(context,WALLPAPER_TEXT_FG,textFg)
         setInt(context,WALLPAPER_TEXT_BG,textBg)
         setString(context, WALLPAPER_GLASS_TINT, glassTint?.toString())
+        setString(context, WALLPAPER_WIDGET_BACKDROP, widgetBackdrop?.toString())
+        if (source != null && source.parentFile == context.filesDir && localPhoto.matches(source.name)) {
+            setString(context, WALLPAPER_LOCAL_PALETTE, source.name)
+        }
     }
     fun getThemedColors(context: Context): WallpaperThemeColors {
         if(getMonochrome(context)){
@@ -304,7 +387,8 @@ object PreferenceManager {
             getInt(context,WALLPAPER_DARK_FG,Color.White.toArgb()),
             getInt(context,WALLPAPER_TEXT_FG,Color.White.toArgb()),
             getInt(context,WALLPAPER_TEXT_BG,Color.Black.toArgb()),
-            getString(context, WALLPAPER_GLASS_TINT, null)?.toIntOrNull()
+            getString(context, WALLPAPER_GLASS_TINT, null)?.toIntOrNull(),
+            getString(context, WALLPAPER_WIDGET_BACKDROP, null)?.toIntOrNull()
         )
     }
     fun getMonoThemedColors(context: Context) : WallpaperThemeColors {
@@ -395,9 +479,9 @@ object PreferenceManager {
     fun setWallpaperMotion(context: Context, enabled: Boolean) {
         setBoolean(context,KEY_WALLPAPER_MOTION,enabled)
     }
-    fun getAutoWallpapers(context: Context, default: Boolean = false): Boolean {
-        return if(isBatterySaver(context)){ false } else { getBoolean(context,AUTO_WALLPAPER,default) }
-    }
+    fun getAutoWallpapers(context: Context, default: Boolean = DEFAULT_AUTO_WALLPAPERS): Boolean =
+        snapshot.useAutomaticWallpapers(default)
+
     fun setAutoWallpapers(context: Context, enabled: Boolean) {
         setBoolean(context,AUTO_WALLPAPER,enabled)
     }

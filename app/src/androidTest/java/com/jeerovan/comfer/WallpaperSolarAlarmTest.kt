@@ -5,8 +5,14 @@ import android.app.PendingIntent
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.work.WorkManager
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -30,6 +36,16 @@ class WallpaperSolarAlarmTest {
         original = keys.associateWith { PreferenceManager.getString(context, it, null) }
         PreferenceManager.setBatterySaver(context, false)
         PreferenceManager.setAutoWallpapers(context, false)
+        // Startup enqueues an ImageWorker after readiness. Its finally block restores
+        // today's alarm, which can overwrite the future dates used by this fixture.
+        val work = WorkManager.getInstance(context)
+        val name = "WallpaperSolarBoundary"
+        withTimeout(10_000) {
+            do {
+                work.cancelUniqueWork(name).result.get(5, TimeUnit.SECONDS)
+                delay(100)
+            } while (work.getWorkInfosForUniqueWork(name).get(5, TimeUnit.SECONDS).any { !it.state.isFinished })
+        }
         WallpaperScheduler.schedule(context)
         PreferenceManager.setWallpaperDirectory(context, null)
         PreferenceManager.clear(context, "weather_latitude")
@@ -93,6 +109,44 @@ class WallpaperSolarAlarmTest {
         val deadline = SystemClock.uptimeMillis() + 10_000
         while (registeredTriggers().isNotEmpty() && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(50)
         assertTrue("A stale alarm must be cancelled after Auto is disabled", registeredTriggers().isEmpty())
+    }
+
+    @Test fun deliveredBoundaryFinishesWhileSharedIoIsBusy() = runBlocking {
+        val future = LocalDate.now().plusDays(2).atTime(12, 0)
+            .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        PreferenceManager.setAutoWallpapers(context, true)
+        WallpaperScheduler.schedule(context, future)
+        assertEquals(1, registeredTriggers().size)
+        PreferenceManager.setAutoWallpapers(context, false)
+        val alarm = checkNotNull(PendingIntent.getBroadcast(context, 0,
+            Intent(context, WallpaperBoundaryReceiver::class.java).setAction(WallpaperScheduler.ACTION),
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE))
+
+        // Keep ordinary IO busy without burning CPU. Deliver the actual registered broadcast.
+        val slots = System.getProperty("kotlinx.coroutines.io.parallelism")?.toInt()
+            ?: maxOf(64, Runtime.getRuntime().availableProcessors())
+        val entered = CountDownLatch(slots)
+        val release = CountDownLatch(1)
+        val finished = CountDownLatch(1)
+        val jobs = List(slots) {
+            launch(Dispatchers.IO) {
+                entered.countDown()
+                check(release.await(15, TimeUnit.SECONDS))
+            }
+        }
+        try {
+            assertTrue("IO fixture did not fill the pool", entered.await(5, TimeUnit.SECONDS))
+            val start = SystemClock.elapsedRealtime()
+            alarm.send(context, 0, null, { _, _, _, _, _ -> finished.countDown() }, null)
+            val completed = finished.await(3, TimeUnit.SECONDS)
+            val elapsed = SystemClock.elapsedRealtime() - start
+            assertTrue("Broadcast still pending after ${elapsed}ms with IO busy", completed)
+            assertTrue("Receiver did not cancel the stale alarm with IO busy", registeredTriggers().isEmpty())
+        } finally {
+            release.countDown()
+            jobs.joinAll()
+            finished.await(3, TimeUnit.SECONDS)
+        }
     }
 
     @Test fun newerChoicesRemainVisibleWhileOlderBatchesAreSaved() = runBlocking {

@@ -96,8 +96,13 @@ fun DraggableQuickWidgets(
         .onSizeChanged {
             if (size != it) {
                 size = it
-                onSizeMeasured(it)
-                if (resizing) offset = Offset(dragStartOffset.x, dragTop + it.height / 2f)
+                if (resizing) {
+                    // The drag preview is local. Reflowing the stack here would move
+                    // the other widgets under the user's finger.
+                    offset = Offset(dragStartOffset.x, dragTop + it.height / 2f)
+                } else {
+                    onSizeMeasured(it)
+                }
             }
         }
         .pointerInput(editMode) {

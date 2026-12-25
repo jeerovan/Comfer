@@ -90,7 +90,7 @@ class AppDrawerLocaleSourceTest {
                     SideEffect { direction = actualDirection }
                     MaterialTheme {
                         Box(Modifier.fillMaxSize().background(Color(0xff142032)).testTag("locale-drawer")) {
-                            UshapedAppList(apps, emptyList(), { selected = it }, 0f,
+                            UshapedAppList(apps, emptyList(), { selected = it }, { 0f },
                                 48.dp, CircleShape, { _, _, _ -> }, onTappingFolder = { tapped = it })
                         }
                     }

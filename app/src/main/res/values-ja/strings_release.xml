@@ -343,4 +343,9 @@
     <string name="backup_error_access">アクセス拒否 ファイルまたはフォルダを再選択してアクセスを許可します。</string>
     <string name="weather_enable_location">位置情報をオンにする</string>
     <string name="weather_location_unavailable">現在地を取得できません</string>
+    <string name="notification_access_prompt_title">通知を見逃さないようにしましょう</string>
+    <string name="notification_access_prompt_body">Comfer に通知の読み取りを許可すると、ホームで通知やアプリのバッジを確認し、受信トレイで通知を管理できます。Android の設定で Comfer を選び、通知へのアクセスをオンにしてください。</string>
+    <string name="notification_access_enable">アクセスを有効にする</string>
+    <string name="notification_access_later">あとで</string>
+    <string name="weather_setup_body">ホーム画面で現在の気温を確認できます。Comfer はおおよその位置情報を使用して、Open-Meteo から地域の天気を取得します。</string>
 </resources>

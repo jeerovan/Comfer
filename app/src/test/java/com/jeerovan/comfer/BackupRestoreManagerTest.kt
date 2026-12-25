@@ -88,8 +88,10 @@ class BackupRestoreManagerTest {
     }
 
     @Test
-    fun automaticWallpaperDefaultsToDisabledAndPreservesExplicitChoices() {
-        assertFalse(BackupRestoreManager.isAutomaticWallpaperEnabled(emptyMap()))
+    fun automaticWallpaperDefaultsToEnabledAndPreservesExplicitChoices() {
+        assertTrue(BackupRestoreManager.isAutomaticWallpaperEnabled(emptyMap()))
+        assertFalse(BackupRestoreManager.isAutomaticWallpaperEnabled(mapOf(PreferenceManager.MONOCHROME to "true")))
+        assertFalse(BackupRestoreManager.isAutomaticWallpaperEnabled(mapOf(PreferenceManager.BATTERY_SAVER_MODE to "true")))
         assertTrue(
             BackupRestoreManager.isAutomaticWallpaperEnabled(
                 mapOf(PreferenceManager.AUTO_WALLPAPER to "true"),

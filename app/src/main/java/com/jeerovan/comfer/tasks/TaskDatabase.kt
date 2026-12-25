@@ -9,7 +9,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.io.File
 
 @Entity(tableName = "task_authored_edits")
 data class TaskAuthoredEdit(@PrimaryKey val taskId: String, val mutation: String, val utcMicros: Long, val deleted: Boolean, val document: String? = null)
@@ -72,6 +71,12 @@ data class TaskScheduleEdit(
     }
 }
 
+@Entity(tableName = "task_list_deletions", primaryKeys = ["scope", "listId"])
+data class TaskListDeletion(
+    val scope: String, val listId: String, val name: String,
+    val utcMicros: Long, val mutation: String, val destination: String?,
+)
+
 @Entity(tableName="task_replica_heads", primaryKeys=["scope","kind","wire"])
 data class TaskReplicaHead(val scope: String,val kind: String,val wire: String,val logicalId: String,
     val localId: String,val revision: Long,val document: String)
@@ -79,8 +84,15 @@ data class TaskReplicaHead(val scope: String,val kind: String,val wire: String,v
 @Entity(tableName="task_replica_state")
 data class TaskReplicaState(@PrimaryKey val scope: String,val cursor: String?,val packet: String?)
 
+@Entity(tableName="task_snapshot_pages", primaryKeys=["scope", "page"])
+data class TaskSnapshotPage(val scope: String, val page: Int, val base: String?, val body: String)
+
 @Dao
 interface TaskDao {
+    @Query("SELECT * FROM task_snapshot_pages WHERE scope=:slot ORDER BY page")
+    suspend fun snapshotPages(slot: String): List<TaskSnapshotPage>
+    @Insert suspend fun stagePage(row: TaskSnapshotPage)
+    @Query("DELETE FROM task_snapshot_pages WHERE scope=:slot") suspend fun clearPages(slot: String)
     @Query("SELECT * FROM task_lists ORDER BY position, id") suspend fun lists(): List<TaskList>
     @Query("SELECT * FROM tasks ORDER BY position, id") suspend fun tasks(): List<TaskItem>
     @Query("SELECT * FROM task_series ORDER BY id") suspend fun series(): List<TaskSeries>
@@ -110,8 +122,18 @@ interface TaskDao {
     suspend fun scheduleOn(root: String, day: Long): TaskScheduleEdit?
     @Query("SELECT * FROM task_schedule_edits WHERE rootId=:root")
     suspend fun scheduleHistory(root: String): List<TaskScheduleEdit>
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun listDeletion(deletion: TaskListDeletion)
+    @Query("DELETE FROM task_list_deletions WHERE scope=:slot AND listId=:id")
+    suspend fun cancelListDeletion(slot: String, id: String)
+    @Query("SELECT EXISTS(SELECT 1 FROM task_replica_heads WHERE scope=:slot AND kind='task-list' AND logicalId=:id)")
+    suspend fun hasPublishedList(slot: String, id: String): Boolean
+    @Query("SELECT * FROM task_list_deletions WHERE scope=:slot")
+    suspend fun listDeletions(slot: String): List<TaskListDeletion>
     @Query("SELECT * FROM task_replica_state") suspend fun replicaState(): List<TaskReplicaState>
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun replicaState(value: TaskReplicaState)
+    @Query("DELETE FROM task_replica_heads WHERE scope=:slot AND kind=:kind AND wire=:wire")
+    suspend fun retireContainer(slot: String, kind: String, wire: String)
     @Query("SELECT * FROM task_replica_heads WHERE scope=:scope") suspend fun replicaHeads(scope: String): List<TaskReplicaHead>
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun replicaHead(value: TaskReplicaHead)
     @Query("DELETE FROM task_authored_edits WHERE taskId=:id AND mutation=:mutation") suspend fun acknowledgeEdit(id:String,mutation:String)
@@ -123,7 +145,7 @@ interface TaskDao {
 }
 
 /** Separate schema avoids rewriting the launcher's existing database on task feature rollout. */
-@Database(entities = [TaskList::class, TaskItem::class, TaskSeries::class, TaskPreferences::class, TaskOrderIntent::class, TaskAuthoredEdit::class, TaskSeriesLineage::class, TaskScheduleEdit::class, TaskReplicaState::class, TaskReplicaHead::class], version = 9, exportSchema = true)
+@Database(entities = [TaskList::class, TaskItem::class, TaskSeries::class, TaskPreferences::class, TaskOrderIntent::class, TaskAuthoredEdit::class, TaskSeriesLineage::class, TaskScheduleEdit::class, TaskReplicaState::class, TaskReplicaHead::class, TaskListDeletion::class, TaskSnapshotPage::class], version = 12, exportSchema = true)
 abstract class TaskDatabase : RoomDatabase() {
     abstract fun dao(): TaskDao
     companion object {
@@ -189,10 +211,31 @@ abstract class TaskDatabase : RoomDatabase() {
                 db.execSQL("DROP TABLE prior_schedule_edits")
             }
         }
+        val MIGRATION_9_10 = object : androidx.room.migration.Migration(9, 10) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE task_lists ADD COLUMN renameMicros INTEGER")
+                db.execSQL("ALTER TABLE task_lists ADD COLUMN renameId TEXT")
+            }
+        }
+        val MIGRATION_10_11 = object : androidx.room.migration.Migration(10, 11) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("""CREATE TABLE task_list_deletions(
+                    scope TEXT NOT NULL, listId TEXT NOT NULL, name TEXT NOT NULL,
+                    utcMicros INTEGER NOT NULL, mutation TEXT NOT NULL, destination TEXT,
+                    PRIMARY KEY(scope,listId))""")
+            }
+        }
+        val MIGRATION_11_12 = object : androidx.room.migration.Migration(11, 12) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("""CREATE TABLE IF NOT EXISTS task_snapshot_pages(
+                    scope TEXT NOT NULL, page INTEGER NOT NULL, base TEXT, body TEXT NOT NULL,
+                    PRIMARY KEY(scope,page))""")
+            }
+        }
+        internal val migrations = arrayOf<androidx.room.migration.Migration>(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12)
         @Volatile private var instance: TaskDatabase? = null
         fun get(context: Context): TaskDatabase = instance ?: synchronized(this) {
-            instance ?: Room.databaseBuilder(context.applicationContext, TaskDatabase::class.java,
-                File(context.noBackupFilesDir, "tasks.db").absolutePath).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9).build().also { instance = it }
+            instance ?: TaskStorage.open(context).also { instance = it }
         }
     }
 }
@@ -226,7 +269,7 @@ object TaskStore {
             } else {
                 val series = dao.series()
                 val roots = if (series.isEmpty()) emptyMap() else dao.lineages().associate { it.seriesId to it.rootId }
-                TaskSnapshot(lists = dao.lists(), tasks = dao.tasks(), series = series, preferences = prefs, seriesRoots = roots)
+                TaskSnapshot(lists = dao.lists().displayLabels(), tasks = dao.tasks(), series = series, preferences = prefs, seriesRoots = roots)
             }
         }
         snapshot.validate()
@@ -266,7 +309,7 @@ object TaskStore {
         mutex.withLock { load(context); block(mutable.value) }
     }
 
-    internal suspend fun replicaTransaction(context: Context, acceptedStandaloneRemovals:Set<String> = emptySet(), apply: suspend TaskDao.(TaskSnapshot) -> TaskSnapshot) =
+    internal suspend fun replicaTransaction(context: Context, acceptedTaskRemovals:Set<String> = emptySet(), apply: suspend TaskDao.(TaskSnapshot) -> TaskSnapshot) =
         withContext(Dispatchers.IO) {
             mutex.withLock {
                 load(context)
@@ -274,15 +317,28 @@ object TaskStore {
                 val db=TaskDatabase.get(context)
                 val next=db.withTransaction {
                     val dao=db.dao()
-                    val after=dao.apply(before)
+                    val raw = before.copy(lists = before.lists.map { it.authored() })
+                    val result = dao.apply(raw)
+                    val after = if (result.lists == raw.lists) result.copy(lists = before.lists)
+                        else result.copy(lists = result.lists.displayLabels())
                     if (after!=before) {
                         after.validate()
+                        if (after.lists != before.lists) {
+                            dao.clearLists()
+                            dao.lists(result.lists)
+                        }
+                        if (after.preferences != before.preferences) dao.preferences(after.preferences)
                         val prior=before.tasks.associateBy { it.id }
                         val changed=after.tasks.filter { prior[it.id]!=it }
                         if (changed.isNotEmpty()) dao.tasks(changed)
                         val ids=after.tasks.mapTo(hashSetOf()) { it.id }
                         for (removed in before.tasks.filter { it.id !in ids }) {
-                            require((removed.seriesId!=null && removed.completedAt==null) || (removed.id in acceptedStandaloneRemovals && removed.seriesId==null && removed.parentId==null && removed.listId=="tasks"))
+                            val expiredOccurrence = removed.seriesId != null && removed.completedAt == null
+                            val accepted = removed.id in acceptedTaskRemovals && removed.seriesId == null
+                            // A child may be pruned only with its retired list. The
+                            // validated snapshot still requires every surviving parent.
+                            require(expiredOccurrence || (accepted && (removed.parentId == null ||
+                                after.lists.none { it.id == removed.listId })))
                             dao.removeTask(removed.id)
                         }
                         val priorSeries=before.series.associateBy { it.id }
@@ -332,8 +388,13 @@ object TaskStore {
                     // Removing a superseded projection is part of the schedule command.
                     // A completed occurrence received later must still be able to claim its day.
                     if (futureFrom!=null && item==null && previous[id]?.seriesId!=null) return@mapNotNull null
-                    if (previous[id]==null && item?.seriesId!=null && definitions[item.seriesId]?.let(item::matchesGeneratedOccurrence)==true)
-                        return@mapNotNull null
+                    if (item?.seriesId!=null && definitions[item.seriesId]?.let(item::matchesGeneratedOccurrence)==true) {
+                        val prior = previous[id] ?: return@mapNotNull null
+                        // A list-only change on a projected date belongs to the schedule.
+                        // Do not overwrite a completion received during the offline interval.
+                        if (prior.listId!=item.listId && prior.copy(listId=item.listId).contentForSync()==item.contentForSync() &&
+                            value.lists.none { it.id==prior.listId } && authoredEdit(id)==null) return@mapNotNull null
+                    }
                     if (previous[id]?.contentForSync() == item?.contentForSync()) return@mapNotNull null
                     val mutation = taskId()
                     val document = item?.takeIf { it.hasPortableIds() }?.let {
@@ -368,12 +429,39 @@ object TaskStore {
                         persisted.validate()
                     }
                 }
+                if (authored != null) {
+                    val priorLists = (if (loaded) mutable.value.lists else lists()).associateBy { it.id }
+                    val remaining = persisted.lists.mapTo(hashSetOf()) { it.id }
+                    if (priorLists.keys != remaining) {
+                        // Local-only deletions before first enrollment cannot
+                        // delete another installation's original Tasks list.
+                        for (state in replicaState()) {
+                            for (id in remaining - priorLists.keys) cancelListDeletion(state.scope, id)
+                            for (id in priorLists.keys - remaining) {
+                                if (state.packet == null && !hasPublishedList(state.scope, id)) continue
+                                val destination = previous.values.firstNotNullOfOrNull {
+                                    if (it.listId == id) current[it.id]?.listId else null
+                                }
+                                listDeletion(TaskListDeletion(state.scope, id, priorLists.getValue(id).authored().name,
+                                    authored, taskId(), destination))
+                            }
+                        }
+                    }
+                    persisted = persisted.copy(lists = persisted.lists.map { list ->
+                        val prior = priorLists[list.id]
+                        if (prior != null && prior.name != list.name)
+                            list.copy(renameMicros = authored, renameId = taskId(), authoredName = null)
+                        else list
+                    })
+                }
                 if (changes.isNotEmpty()) {
                     val saved = persisted.tasks.associateBy { it.id }
                     authoredEdits(changes.filter { saved[it.taskId]?.contentForSync() == current[it.taskId]?.contentForSync() })
                 }
                 clearTasks(); clearSeries(); clearLists()
-                lists(persisted.lists); tasks(persisted.tasks); series(persisted.series); preferences(persisted.preferences)
+                val rawLists = persisted.lists.map { it.authored() }
+                persisted = persisted.copy(lists = rawLists.displayLabels())
+                lists(rawLists); tasks(persisted.tasks); series(persisted.series); preferences(persisted.preferences)
                 if (order != null) orderIntent(order)
             }
         }

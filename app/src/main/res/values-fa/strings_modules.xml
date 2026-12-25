@@ -461,4 +461,6 @@
     <string name="tasks_reorder_hint">یک تکلیف را نگه دارید، سپس برای تغییر ترتیب آن را بکشید.</string>
     <string name="tasks_list_hint">برای تغییر نام یا حذف فهرست، روی نام فهرست تکلیف ضربه بزنید.</string>
     <string name="module_purple">بنفش</string>
+    <string name="tasks_open_failed">باز کردن کارها ممکن نشد. قفل گوشی را باز و فضای خالی را بررسی کنید. کارهای ذخیره‌شده بازنشانی نشده‌اند.</string>
+    <string name="tasks_component_unavailable">یکی از اجزای لازم برای کارها در دسترس نیست. بررسی کنید آیا به‌روزرسانی Comfer در Google Play موجود است. داده‌های برنامه را پاک نکنید.</string>
 </resources>

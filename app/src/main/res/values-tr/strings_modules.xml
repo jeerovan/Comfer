@@ -461,4 +461,6 @@
     <string name="tasks_reorder_hint">Bir görevi tutarak tutun, sonra sırasını değiştirmek için çekin.</string>
     <string name="tasks_list_hint">Listenin adını değiştirmek veya silmek için görev listesinin adını seçin.</string>
     <string name="module_purple">Mor</string>
+    <string name="tasks_open_failed">Görevler açılamadı. Telefonun kilidini açın ve boş alanı kontrol edin. Kayıtlı görevleriniz sıfırlanmadı.</string>
+    <string name="tasks_component_unavailable">Görevler için gereken bir bileşen kullanılamıyor. Google Play’de Comfer için güncelleme olup olmadığını kontrol edin. Uygulama verilerini silmeyin.</string>
 </resources>

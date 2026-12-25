@@ -343,4 +343,9 @@
     <string name="backup_error_access">Akses ditolak. Pilih berkas atau folder lagi dan izinkan akses.</string>
     <string name="weather_enable_location">Aktifkan lokasi</string>
     <string name="weather_location_unavailable">Lokasi tidak tersedia</string>
+    <string name="notification_access_prompt_title">Jangan lewatkan notifikasi</string>
+    <string name="notification_access_prompt_body">Izinkan Comfer membaca notifikasi agar Anda dapat melihat notifikasi dan lencana aplikasi di layar utama serta mengelolanya di kotak masuk. Pilih Comfer di setelan Android dan aktifkan akses notifikasi.</string>
+    <string name="notification_access_enable">Aktifkan akses</string>
+    <string name="notification_access_later">Mungkin nanti</string>
+    <string name="weather_setup_body">Lihat suhu saat ini di layar utama. Comfer menggunakan perkiraan lokasi Anda untuk mendapatkan cuaca setempat dari Open-Meteo.</string>
 </resources>

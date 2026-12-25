@@ -461,4 +461,6 @@
     <string name="tasks_reorder_hint">작업을 길게 누른 다음 드래그하여 순서를 바꿉니다.</string>
     <string name="tasks_list_hint">작업 목록 이름을 눌러 목록 이름을 변경하거나 삭제합니다.</string>
     <string name="module_purple">보라색</string>
+    <string name="tasks_open_failed">작업을 열 수 없습니다. 휴대전화 잠금을 해제하고 여유 공간을 확인하세요. 저장된 작업은 초기화되지 않았습니다.</string>
+    <string name="tasks_component_unavailable">작업에 필요한 구성요소를 사용할 수 없습니다. Google Play에서 Comfer 업데이트를 확인하세요. 앱 데이터를 삭제하지 마세요.</string>
 </resources>

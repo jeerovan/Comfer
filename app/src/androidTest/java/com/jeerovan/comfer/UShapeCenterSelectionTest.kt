@@ -27,6 +27,42 @@ import org.junit.Assert.assertTrue
 class UShapeCenterSelectionTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun fractionalMotionMovesTheCenterWithoutReadingTheVisibleAppsAgain() {
+        val icons = countingApps(IntArray(80))
+        var reads = 0
+        val apps = object : AbstractList<AppInfo>() {
+            override val size get() = icons.size
+            override fun get(index: Int): AppInfo {
+                reads++
+                return icons[index]
+            }
+        }
+        var position by mutableFloatStateOf(0f)
+        var selected = -1
+        var centerX = Float.NaN
+        compose.setContent {
+            Box(Modifier.size(360.dp, 640.dp)) {
+                UshapedAppList(apps, emptyList(), { selected = it }, { position },
+                    32.dp, CircleShape, { x, _, _ -> centerX = x })
+            }
+        }
+        val initial = compose.runOnIdle {
+            assertTrue(reads > 0 && selected >= 0 && centerX.isFinite())
+            reads = 0
+            selected
+        }
+        for (offset in listOf(1f, 5f, 9f, 10f, 15f, 19f, 4f)) {
+            val previous = compose.runOnIdle { centerX.also { position = offset } }
+            compose.runOnIdle {
+                assertTrue("Center must move at $offset", centerX != previous)
+                assertEquals(if (offset >= 10f) (initial + 1) % apps.size else initial, selected)
+                assertEquals("No new app entered at $offset", 0, reads)
+            }
+        }
+        compose.runOnIdle { position = 21f }
+        compose.runOnIdle { assertTrue("A new app must enter at the slot boundary", reads > 0) }
+    }
+
     @Test fun settlingAcrossListStartKeepsVisibleIconSnapshots() {
         val draws = IntArray(80)
         val apps = countingApps(draws)
@@ -55,7 +91,7 @@ class UShapeCenterSelectionTest {
         compose.setContent {
             scroll = rememberUShapeScrollState()
             Box(Modifier.size(360.dp, 640.dp)) {
-                UshapedAppList(apps, emptyList(), {}, -scroll.offset, 32.dp, CircleShape,
+                UshapedAppList(apps, emptyList(), {}, { -scroll.offset }, 32.dp, CircleShape,
                     { _, _, _ -> }, occurrenceOffset = -scroll.wrappedIconSteps)
             }
         }
@@ -91,7 +127,7 @@ class UShapeCenterSelectionTest {
         compose.setContent {
             MaterialTheme {
                 Box(Modifier.size(360.dp, 640.dp)) {
-                    UshapedAppList(apps, emptyList(), { selected = it }, position,
+                    UshapedAppList(apps, emptyList(), { selected = it }, { position },
                         32.dp, CircleShape, { x, y, size ->
                             expected = Rect(x - size / 2, y - size / 2, x + size / 2, y + size / 2)
                         }, onTappingFolder = { tapped = it })
@@ -124,7 +160,7 @@ class UShapeCenterSelectionTest {
         compose.setContent {
             MaterialTheme {
                 Box(Modifier.size(360.dp, 640.dp)) {
-                    UshapedAppList(apps, emptyList(), { selected = it }, position, 32.dp, CircleShape, { _, _, _ -> })
+                    UshapedAppList(apps, emptyList(), { selected = it }, { position }, 32.dp, CircleShape, { _, _, _ -> })
                 }
             }
         }

@@ -17,6 +17,8 @@
     <string name="close">ປິດ</string>
     <string name="applications">ແອັບ</string>
     <string name="contacts">ລາຍຊື່ຕິດຕໍ່</string>
+    <string name="contacts_empty">ບໍ່ມີລາຍຊື່ຕິດຕໍ່</string>
+    <string name="contacts_unavailable">ບໍ່ສາມາດໃຊ້ລາຍຊື່ຕິດຕໍ່ໄດ້</string>
     <string name="search">ຄົ້ນຫາ</string>
 
     <string name="requires_contact_permission">
@@ -317,6 +319,7 @@
     <string name="show_hide_status_bar">ສະແດງ/ເຊື່ອງແຖບສະຖານະ</string>
     <string name="more_from_jeerovan">ແອັບອື່ນໆຈາກ Jeerovan</string>
     <string name="parcel_party_subtitle">ເຈົ້າມັກເກມປິດສະໜາບໍ?</string>
+    <string name="panic_rush_subtitle">ເຈົ້າຊົງຕົວເທິງລໍ້ດຽວໄດ້ບໍ?</string>
     <string name="fife_subtitle">ພື້ນທີ່ເກັບຂໍ້ມູນຄລາວທີ່ເຂົ້າລະຫັດ</string>
     <string name="scroll_speed">ຄວາມໄວໃນການເລື່ອນ</string>
     <string name="title_glass_effect">ເອັບເຟັກແກ້ວ</string>

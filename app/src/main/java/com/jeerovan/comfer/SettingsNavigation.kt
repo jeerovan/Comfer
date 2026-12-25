@@ -61,6 +61,7 @@ private data class FeaturedApp(
 
 private val featuredApps = listOf(
     FeaturedApp("Parcel Party", R.string.parcel_party_subtitle, R.drawable.parcel_party, "one.jeero.parcelpop"),
+    FeaturedApp("Panic Rush", R.string.panic_rush_subtitle, R.drawable.panic_rush, "one.jeero.panicrush"),
     FeaturedApp("FiFe", R.string.fife_subtitle, R.drawable.fife_logo, "com.jeerovan.fife"),
     FeaturedApp("TechNews24", R.string.technews_subtitle, R.drawable.technews24, "app.technews24"),
 )
@@ -89,7 +90,14 @@ internal fun SettingsNavigation(
                 val state = rememberLazyListState()
                 val allowance = if (landscape) 0.dp else (maxHeight - 360.dp).coerceAtLeast(0.dp)
                 val reach = rememberThumbReach(allowance, Triple(pageKey, maxWidth, maxHeight))
-                val reachTop = with(LocalDensity.current) { reach.offset.toDp() }
+                // LazyColumn reads padding during measurement. Let each drag update
+                // layout without recomposing the list for every change in offset.
+                val density = LocalDensity.current
+                val padding = remember(reach, density) {
+                    object : PaddingValues by PaddingValues(vertical = 8.dp) {
+                        override fun calculateTopPadding() = with(density) { reach.offset.toDp() + 8.dp }
+                    }
+                }
                 LazyColumn(
                     state = state,
                     modifier = Modifier.fillMaxSize()
@@ -100,7 +108,7 @@ internal fun SettingsNavigation(
                     // Index zero stays nearest the thumb, including on small/landscape screens.
                     reverseLayout = page == null,
                     verticalArrangement = Arrangement.Bottom,
-                    contentPadding = PaddingValues(top = reachTop + 8.dp, bottom = 8.dp),
+                    contentPadding = padding,
                 ) {
                     if (page == null) {
                         items(SettingsPage.entries.take(5), key = { it.name }) { destination ->
@@ -108,9 +116,11 @@ internal fun SettingsNavigation(
                                 selected = destination
                             }
                         }
-                        item(key = "cloud-sync") {
-                            SettingsCategoryRow(R.string.billing_title, Icons.Default.Cloud, "cloud-sync") {
-                                context.startActivity(android.content.Intent(context, PlayBillingActivity::class.java))
+                        if (BuildConfig.DEBUG) {
+                            item(key = "cloud-sync") {
+                                SettingsCategoryRow(R.string.billing_title, Icons.Default.Cloud, "cloud-sync") {
+                                    context.startActivity(android.content.Intent(context, PlayBillingActivity::class.java))
+                                }
                             }
                         }
                         item(key = "language") {

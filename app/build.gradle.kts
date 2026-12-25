@@ -2,6 +2,7 @@ import com.android.build.gradle.internal.dsl.NdkOptions
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import java.util.Properties
 import com.android.build.api.instrumentation.InstrumentationScope
+import java.security.MessageDigest
 import com.jeerovan.buildlogic.FrameworkCompatibilityTransform
 import com.android.build.api.instrumentation.AsmClassVisitorFactory
 import com.android.build.api.instrumentation.InstrumentationParameters
@@ -110,6 +111,17 @@ if (hasReleaseSigningCredentials) {
     }
 }
 
+// Opt-in only. The two profiles share a QA sandbox and never use a release session.
+val jeeroQaProfile = providers.gradleProperty("jeeroQaProfile").orNull
+val jeeroQaOrigin = providers.gradleProperty("jeeroQaOrigin").orNull
+if (jeeroQaProfile != null || jeeroQaOrigin != null) {
+    require(jeeroQaProfile == "v1" || jeeroQaProfile == "pilot") { "Select jeeroQaProfile=v1 or pilot" }
+    require(jeeroQaOrigin != null && (jeeroQaOrigin == "https://probe.invalid" ||
+        Regex("""https://jeero-pq-[a-f0-9]{12}-auth\.[a-z0-9-]+\.workers\.dev""").matches(jeeroQaOrigin))) {
+        "Select a dedicated Jeero QA origin"
+    }
+}
+
 android {
     sourceSets.getByName("androidTest").assets.srcDir("$projectDir/schemas")
     namespace = "com.jeerovan.comfer"
@@ -117,14 +129,17 @@ android {
     ndkVersion = "29.0.14206865"
     defaultConfig {
         applicationId = "com.jeerovan.comfer"
+        buildConfigField("String", "JEERO_SIGNING_PROFILE", "\"v1\"")
+        buildConfigField("String", "JEERO_AUTH_ORIGIN", "\"https://auth.jeero.one\"")
         minSdk = 24
         targetSdk = 37
         buildConfigField("boolean", "COMFER_JOURNAL_SYNC", providers.gradleProperty("comferJournalSync").orElse("false").get().toBooleanStrict().toString())
+        buildConfigField("boolean", "COMFER_LAYOUT_SYNC", providers.gradleProperty("comferLayoutSync").orElse("false").get().toBooleanStrict().toString())
         buildConfigField("boolean", "COMFER_JOURNAL_READER", providers.gradleProperty("comferJournalReader").orElse("false").get().toBooleanStrict().toString())
         buildConfigField("boolean", "COMFER_TASK_SYNC", providers.gradleProperty("comferTaskSync").orElse("false").get().toBooleanStrict().toString())
         buildConfigField("boolean", "COMFER_BETA_BILLING", providers.gradleProperty("comferBetaBilling").orElse("false").get().toBooleanStrict().toString())
-        versionCode = 65
-        versionName = "65.0"
+        versionCode = 67
+        versionName = "67.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -147,9 +162,29 @@ android {
     }
 
     buildTypes {
+        if (jeeroQaProfile != null) {
+            create("jeeroQa") {
+                initWith(getByName("debug"))
+                // Session storage is app-private. Separate QA hosts, but keep the same
+                // sandbox across v1, pilot and rollback for a given issuer.
+                val host = requireNotNull(jeeroQaOrigin)
+                applicationIdSuffix = if (host == "https://probe.invalid") ".jeeroqa" else {
+                    val digest = MessageDigest.getInstance("SHA-256").digest(host.toByteArray())
+                    ".jeeroqa.run" + digest.take(12).joinToString("") { "%02x".format(it) }
+                }
+                versionNameSuffix = "-jeero-qa"
+                matchingFallbacks += listOf("debug")
+                buildConfigField("String", "JEERO_SIGNING_PROFILE", "\"$jeeroQaProfile\"")
+                buildConfigField("String", "JEERO_AUTH_ORIGIN", "\"$jeeroQaOrigin\"")
+            }
+        }
         create("notificationTest") {
             initWith(getByName("debug"))
             applicationIdSuffix = ".notificationtest"
+            manifestPlaceholders["qaHomeRole"] = providers.gradleProperty("qaHomeRole")
+                .orElse("false").get().toBooleanStrict().toString()
+            manifestPlaceholders["restoreWidgetFixture"] = providers.gradleProperty("restoreWidgetFixture")
+                .orElse("false").get().toBooleanStrict().toString()
             versionNameSuffix = "-notification-test"
             matchingFallbacks += listOf("debug")
         }
@@ -190,7 +225,7 @@ android {
 
 // The isolated, debug-signed device harness must not use production Firebase.
 tasks.configureEach {
-    if (name == "processNotificationTestGoogleServices") enabled = false
+    if (name == "processNotificationTestGoogleServices" || name == "processJeeroQaGoogleServices") enabled = false
 }
 
 ksp {
@@ -241,6 +276,7 @@ dependencies {
     implementation(libs.androidx.datastore.core)
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.appcompat)
+    implementation("net.zetetic:sqlcipher-android:4.21.0")
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)
     implementation(platform(libs.firebase.bom))
@@ -249,6 +285,7 @@ dependencies {
     ksp(libs.androidx.room.compiler)
     implementation(libs.kotlinx.coroutines.android)
     testImplementation(libs.junit)
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
     testImplementation("org.json:json:20180813")
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)

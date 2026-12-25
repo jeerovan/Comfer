@@ -343,4 +343,9 @@
     <string name="guide_last_refresh_label">So‘nggi muvaffaqiyatli yangilanish</string>
     <string name="weather_enable_location">Joylashuvni yoqing</string>
     <string name="weather_location_unavailable">Joylashuv aniqlanmadi</string>
+    <string name="notification_access_prompt_title">Hech bir bildirishnomani o‘tkazib yubormang</string>
+    <string name="notification_access_prompt_body">Bosh ekranda bildirishnomalar va ilova belgilaridagi nishonlarni ko‘rish hamda kiruvchi bildirishnomalarni boshqarish uchun Comfer ilovasiga bildirishnomalarni o‘qishga ruxsat bering. Android sozlamalarida Comfer ilovasini tanlang va bildirishnomalarga kirishni yoqing.</string>
+    <string name="notification_access_enable">Kirishga ruxsat berish</string>
+    <string name="notification_access_later">Balki keyinroq</string>
+    <string name="weather_setup_body">Joriy haroratni bosh ekranda ko‘ring. Comfer mahalliy ob-havo ma’lumotlarini Open-Meteo xizmatidan olish uchun taxminiy joylashuvingizdan foydalanadi.</string>
 </resources>

@@ -1,0 +1,25 @@
+{
+  "operationId": "00000000-0000-4000-8000-000000000042",
+  "members": [
+    {
+      "kind": "note",
+      "id": "KlTiGkCNGDR3f3kmhrEB1COCBcwSQz-NGKsGE69IeZg",
+      "action": "delete",
+      "deletion": {
+        "version": 1,
+        "schemaVersion": 1,
+        "keyEpoch": 1,
+        "wrappedKey": {
+          "version": 1,
+          "algorithm": "xchacha20poly1305-ietf",
+          "keyEpoch": 1,
+          "nonce": "YWIDfdrPgBp_g5zu-T5gHmsJiAvq7ZkH",
+          "ciphertext": "U6pnzgQdIzF8_XsA1R3LG99OZTb9Ubl6QMEV5EA6Zm-RGo7_AKUBwIASeyz_kpLu"
+        },
+        "nonce": "PRGPIQXUKUm5OAxTQYJl73kOxK4pdyrZ",
+        "ciphertext": "hV2VjmRjE_V2G-YtMJaEOfVfLMKMMLuLQk7W-q1vxXACuAcv_7g5-dNiTa80v7UqoAVwauUJwUogx2s6fykR4SPZ2Wo_aqLdw0kbiWzW3reED8FlO6gWpqDYXj-6qisLaxmA82NAx1VHrVxhWZKli8vgj2toeZey94G1FjDdKzv2eYwe4wv085YDfDfu2CSXbkNLsrXLwF3H0K13wz1JimIf7YlPnhxvNfiMTZBY2usi0iJ7txcTrs6N8G0i8F_3D6iGWJGQ"
+      },
+      "revision": "2"
+    }
+  ]
+}

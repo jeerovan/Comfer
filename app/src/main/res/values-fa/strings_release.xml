@@ -343,4 +343,9 @@
     <string name="backup_error_access">دسترسی ممنوع شد. دوباره پرونده یا پوشه را انتخاب کنید و اجازه دسترسی دهید.</string>
     <string name="weather_enable_location">روشن کردن مکان</string>
     <string name="weather_location_unavailable">مکان در دسترس نیست</string>
+    <string name="notification_access_prompt_title">هیچ اعلانی را از دست ندهید</string>
+    <string name="notification_access_prompt_body">به Comfer اجازه دهید اعلان‌هایتان را بخواند تا آن‌ها و نشان‌های برنامه‌ها را در صفحهٔ اصلی ببینید و اعلان‌ها را در صندوق ورودی مدیریت کنید. در تنظیمات Android،‏ Comfer را انتخاب و دسترسی به اعلان‌ها را فعال کنید.</string>
+    <string name="notification_access_enable">فعال کردن دسترسی</string>
+    <string name="notification_access_later">شاید بعداً</string>
+    <string name="weather_setup_body">دمای فعلی را در صفحه اصلی ببینید. Comfer برای دریافت وضعیت آب‌وهوای محلی از Open-Meteo از مکان تقریبی شما استفاده می‌کند.</string>
 </resources>

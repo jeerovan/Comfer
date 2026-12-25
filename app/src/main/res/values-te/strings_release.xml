@@ -343,4 +343,9 @@
     <string name="guide_last_refresh_label">చివరి విజయవంతమైన నవీకరణ</string>
     <string name="weather_enable_location">లొకేషన్ ఆన్ చేయండి</string>
     <string name="weather_location_unavailable">లొకేషన్ అందుబాటులో లేదు</string>
+    <string name="notification_access_prompt_title">ఏ నోటిఫికేషన్‌నూ మిస్ అవ్వకండి</string>
+    <string name="notification_access_prompt_body">హోమ్ స్క్రీన్‌పై నోటిఫికేషన్‌లు, యాప్ బ్యాడ్జ్‌లను చూడటానికి, ఇన్‌బాక్స్‌లో నోటిఫికేషన్‌లను నిర్వహించడానికి వాటిని చదివే అనుమతిని Comferకు ఇవ్వండి. Android సెట్టింగ్‌లలో Comferను ఎంచుకుని నోటిఫికేషన్ యాక్సెస్‌ను ఆన్ చేయండి.</string>
+    <string name="notification_access_enable">యాక్సెస్‌ను ఆన్ చేయి</string>
+    <string name="notification_access_later">తర్వాత</string>
+    <string name="weather_setup_body">హోమ్ స్క్రీన్‌పై ప్రస్తుత ఉష్ణోగ్రతను చూడండి. Open-Meteo నుంచి స్థానిక వాతావరణ వివరాలను పొందడానికి Comfer మీ సుమారు లొకేషన్‌ను ఉపయోగిస్తుంది.</string>
 </resources>

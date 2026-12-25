@@ -343,4 +343,9 @@
     <string name="backup_error_access">पहुँच अस्वीकृत. फ़ाइल या फ़ोल्डर को फिर से चुनें और पहुँच स्वीकारें.</string>
     <string name="weather_enable_location">लोकेशन चालू करें</string>
     <string name="weather_location_unavailable">लोकेशन उपलब्ध नहीं है</string>
+    <string name="notification_access_prompt_title">कोई भी सूचना न चूकें</string>
+    <string name="notification_access_prompt_body">होम स्क्रीन पर सूचनाएँ और ऐप बैज देखने और इनबॉक्स में सूचनाएँ प्रबंधित करने के लिए Comfer को आपकी सूचनाएँ पढ़ने दें। Android की सेटिंग में Comfer चुनें और सूचनाओं का ऐक्सेस चालू करें।</string>
+    <string name="notification_access_enable">ऐक्सेस चालू करें</string>
+    <string name="notification_access_later">शायद बाद में</string>
+    <string name="weather_setup_body">होम स्क्रीन पर मौजूदा तापमान देखें। Comfer आपके इलाके का मौसम Open-Meteo से जानने के लिए आपकी अनुमानित लोकेशन का इस्तेमाल करता है।</string>
 </resources>

@@ -51,6 +51,15 @@ private suspend fun weatherProviderResolution(context: Context): PendingIntent? 
 }
 
 @Composable
+internal fun rememberWeatherWidgetToggle(settings: SettingsViewModel): (Boolean) -> Unit {
+    val requestLocation = rememberWeatherLocationSetup()
+    return { enabled ->
+        settings.setWeatherWidgetEnabled(enabled)
+        if (enabled) requestLocation(false)
+    }
+}
+
+@Composable
 internal fun rememberWeatherLocationSetup(onResolved: () -> Unit = {}): (Boolean) -> Unit {
     val context = LocalContext.current
     val tracker = remember(context) { WeatherLocationTracker(context) }

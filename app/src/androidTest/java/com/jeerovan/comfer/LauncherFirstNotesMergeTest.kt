@@ -225,16 +225,19 @@ class LauncherFirstNotesMergeTest {
             val draft=store.beginEdit(known)
             store.saveDraft(draft.copy(note=known.copy(content=NoteContent(text="Offline draft"))))
             val peerWire=member.getString("id")
-            transport[peerWire]=JSONObject().put("id",peerWire).put("kind","note").put("revision","2")
-                .put("action","delete").put("operationId",uuid())
-            reopen().syncEnrolledNotes(store)
-            assertNull(store.note(local.id))
-            val detached=store.drafts().single { it.note.content.text=="Offline draft" }
-            assertNotEquals(local.id,detached.note.id)
-            assertEquals(-1L,detached.baseRevision)
-            reopen().syncEnrolledNotes(store)
-            assertEquals(1,store.drafts().count { it.note.content.text=="Offline draft" })
-            assertEquals(4,sends.size)
+            val deletionOp=uuid()
+            val replacement=uuid()
+            transport[peerWire]=c.taskDeletion(scope,known.id,replacement,NoteEdit(1,uuid()),deletionOp,1L,
+                c.decode(grant.getString("master"),32),c.decode(grant.getString("identity"),32),"note")
+                .put("revision","2").put("operationId",deletionOp)
+            repeat(2) {
+                reopen().syncEnrolledNotes(store)
+                assertNull(store.note(local.id))
+                assertEquals("Offline draft",store.note(replacement)?.content?.text)
+                assertTrue(store.drafts().none { it.note.content.text=="Offline draft" })
+                assertEquals(1L,store.dao.syncHead(slot,replacement)?.cloudRevision)
+                assertEquals(5,sends.size)
+            }
 
             val openEditor=store.commit(store.newDraft(NoteContent(text="Independent"),creationScope=slot),creationScope=slot)
             val overlap=openEditor.note.id

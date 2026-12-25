@@ -461,4 +461,6 @@
     <string name="tasks_reorder_hint">החזיק משימה, ואז סרקו אותה כדי לסדר מחדש.</string>
     <string name="tasks_list_hint">לחץ על שם רשימת המטלות כדי לשנות את שמה או למחוק את הרשימה.</string>
     <string name="module_purple">סגול</string>
+    <string name="tasks_open_failed">לא ניתן לפתוח את המשימות. יש לבטל את נעילת הטלפון ולבדוק אם יש מקום פנוי. המשימות השמורות לא אופסו.</string>
+    <string name="tasks_component_unavailable">רכיב שנדרש למשימות אינו זמין. יש לבדוק אם קיים עדכון ל־Comfer ב־Google Play. אין למחוק את נתוני האפליקציה.</string>
 </resources>

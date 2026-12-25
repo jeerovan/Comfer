@@ -343,4 +343,9 @@
     <string name="backup_error_access">הגישה נדחתה. בחר את הקובץ או התיקיה שוב והרשה גישה.</string>
     <string name="weather_enable_location">הפעלת המיקום</string>
     <string name="weather_location_unavailable">המיקום אינו זמין</string>
+    <string name="notification_access_prompt_title">לא מפספסים התראות</string>
+    <string name="notification_access_prompt_body">אפשרו ל-Comfer לקרוא את ההתראות שלכם כדי לראות אותן ואת תגי האפליקציות במסך הבית ולנהל את ההתראות בתיבת הדואר הנכנס. בהגדרות Android בחרו ב-Comfer והפעילו גישה להתראות.</string>
+    <string name="notification_access_enable">הפעלת גישה</string>
+    <string name="notification_access_later">אולי אחר כך</string>
+    <string name="weather_setup_body">אפשר לראות את הטמפרטורה הנוכחית במסך הבית. Comfer משתמש במיקום המשוער שלך כדי לקבל מידע על מזג האוויר המקומי מ־Open-Meteo.</string>
 </resources>

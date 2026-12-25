@@ -45,7 +45,7 @@ class UShapeLayoutDirectionTest(private val direction: LayoutDirection) {
             CompositionLocalProvider(LocalLayoutDirection provides direction) {
                 MaterialTheme {
                     Box(Modifier.size(360.dp, hostHeight).testTag("drawer-host")) {
-                        UshapedAppList(apps, emptyList(), { selected = it }, position,
+                        UshapedAppList(apps, emptyList(), { selected = it }, { position },
                             iconSize, CircleShape, { x, y, size ->
                                 expected = Rect(x - size / 2, y - size / 2, x + size / 2, y + size / 2)
                             }, onTappingFolder = { tapped = it })

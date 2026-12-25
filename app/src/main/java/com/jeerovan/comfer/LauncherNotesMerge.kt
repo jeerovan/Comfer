@@ -29,6 +29,13 @@ internal class LauncherNoteSnapshot(
 
     fun wireId(noteId:String):String = EnrollmentCrypto.noteIdentity(identity,noteId)
 
+    fun openDeletion(entry:JSONObject,operation:String):Pair<NoteEdit,String>? {
+        if (!entry.has("deletion")) return null
+        val marker=EnrollmentCrypto.openTaskDeletion(scope,entry,operation,entry.getLong("revision")-1,master,identity,"note")
+        val time=marker.getJSONObject("edit")
+        return NoteEdit(time.getLong("utcMicros"),time.getString("id")) to marker.getString("replacementId")
+    }
+
     fun openOrder(entry: JSONObject, operation: String): NoteGroupOrder {
         require(entry.getString("kind") == "note-order" && entry.getString("action") == "put")
         val group = entry.getString("id")
@@ -55,58 +62,14 @@ internal class LauncherNoteSnapshot(
 
     data class Snapshot(val live:List<MergeNoteHead>, val deleted:Set<String>, val cursor:String?, val orders:Map<String,NoteGroupOrder>)
     fun snapshot(local: Map<String,String> = emptyMap()):Snapshot {
-        val id=UUID.randomUUID().toString()
-        var readerVersion=2
-        fun page(action:String, cursor:String?=null):JSONObject {
-            val body=JSONObject().put("version",1).put("generation",scope.generation).put("bootstrapId",id)
-            if(cursor!=null) body.put("cursor",cursor)
-            if(action=="page") body.put("limit",100)
-            if (readerVersion>0) body.put("noteOrderVersion",readerVersion)
-            return request("sync/bootstrap/$action",body).also {
-                check(it.getInt("version")==1 && it.getString("generation")==scope.generation && it.getString("bootstrapId")==id)
-            }
-        }
-        fun start(): JSONObject {
-            while (true) {
-                try { return page("start") } catch (e:BillingResponse) {
-                    // Old Workers can reject the field or only understand undated order.
-                    readerVersion = when {
-                        readerVersion>0 && e.status==400 && e.reason=="invalid_request" -> 0
-                        readerVersion==2 && e.status==426 && e.reason=="unsupported_note_order" -> 1
-                        else -> throw e
-                    }
-                }
-            }
-        }
-        var cursor=start().getString("cursor")
-        require(canonicalNoteId(cursor))
-        val cursors=mutableSetOf(cursor)
-        val seen=mutableSetOf<String>()
         val live=mutableListOf<MergeNoteHead>()
         val orders=mutableMapOf<String,NoteGroupOrder>()
         val deleted=mutableSetOf<String>()
-        var bytes=0L
-        while(true) {
-            val response=page("page",cursor)
-            val entries=response.getJSONArray("entries")
-            val next=response.getString("nextCursor")
-            val done=response.getBoolean("complete")
-            require(entries.length()<=100 && canonicalNoteId(next))
-            if(entries.length()==0) require(done && seen.isEmpty() && next==cursor)
-            else require(cursors.add(next))
-            for(i in 0 until entries.length()) {
-                val entry=entries.getJSONObject(i)
-                val wire=entry.getString("id")
-                val kind=entry.getString("kind")
-                require(seen.add("$kind/$wire") && canonicalNoteId(entry.getString("operationId")))
-                bytes+=entry.toString().toByteArray().size
-                if(bytes>12L*1024*1024 || seen.size>10002) throw UnsupportedNotesMerge()
-                if (kind=="note-order") {
-                    require(readerVersion>0)
-                    orders[wire]=openOrder(entry,entry.getString("operationId"))
-                    continue
-                }
-                require(kind=="note" && seen.size-orders.size<=10000)
+        val watermark=readNoteSnapshot(scope,request) { entry ->
+            val wire=entry.getString("id")
+            if (entry.getString("kind")=="note-order") orders[wire]=openOrder(entry,entry.getString("operationId"))
+            else {
+                require(live.size+deleted.size<10000)
                 when(entry.getString("action")) {
                     "put" -> live+=openHead(entry)
                     "delete" -> {
@@ -116,12 +79,67 @@ internal class LauncherNoteSnapshot(
                     else -> error("Unknown note action")
                 }
             }
-            cursor=next
-            if(done) break
         }
-        val completed=page("complete",cursor)
-        check(completed.has("cursor"))
-        val watermark=if(completed.isNull("cursor")) null else completed.getString("cursor").also { require(canonicalNoteId(it)) }
         return Snapshot(live,deleted,watermark,orders)
     }
+}
+
+/** Walk encrypted members without requiring access to the viewing store. */
+internal fun readNoteSnapshot(scope: EnrollmentScope, request: (String, JSONObject) -> JSONObject,
+    consume: (JSONObject) -> Unit): String? {
+    val id=UUID.randomUUID().toString()
+    var readerVersion=2
+    fun page(action:String, cursor:String?=null):JSONObject {
+        val body=JSONObject().put("version",1).put("generation",scope.generation).put("bootstrapId",id)
+        if(cursor!=null) body.put("cursor",cursor)
+        if(action=="page") body.put("limit",100)
+        if (readerVersion>0) body.put("noteOrderVersion",readerVersion)
+        return request("sync/bootstrap/$action",body).also {
+            check(it.getInt("version")==1 && it.getString("generation")==scope.generation && it.getString("bootstrapId")==id)
+        }
+    }
+    fun start(): JSONObject {
+        while (true) {
+            try { return page("start") } catch (e:BillingResponse) {
+                // Old Workers can reject the field or only understand undated order.
+                readerVersion = when {
+                    readerVersion>0 && e.status==400 && e.reason=="invalid_request" -> 0
+                    readerVersion==2 && e.status==426 && e.reason=="unsupported_note_order" -> 1
+                    else -> throw e
+                }
+            }
+        }
+    }
+    var cursor=start().getString("cursor")
+    require(canonicalNoteId(cursor))
+    val cursors=mutableSetOf(cursor)
+    val seen=mutableSetOf<String>()
+    var noteCount=0
+    var bytes=0L
+    while(true) {
+        val response=page("page",cursor)
+        val entries=response.getJSONArray("entries")
+        val next=response.getString("nextCursor")
+        val done=response.getBoolean("complete")
+        require(entries.length()<=100 && canonicalNoteId(next))
+        if(entries.length()==0) require(done && seen.isEmpty() && next==cursor)
+        else require(cursors.add(next))
+        for(i in 0 until entries.length()) {
+            val entry=entries.getJSONObject(i)
+            val wire=entry.getString("id")
+            val kind=entry.getString("kind")
+            require(seen.add("$kind/$wire") && canonicalNoteId(entry.getString("operationId")))
+            bytes+=entry.toString().toByteArray().size
+            if(bytes>12L*1024*1024 || seen.size>10002) throw UnsupportedNotesMerge()
+            if (kind=="note-order") require(readerVersion>0)
+            else require(kind=="note" && ++noteCount<=10000)
+            consume(entry)
+        }
+        cursor=next
+        if(done) break
+    }
+    val completed=page("complete",cursor)
+    check(completed.has("cursor"))
+    val watermark=if(completed.isNull("cursor")) null else completed.getString("cursor").also { require(canonicalNoteId(it)) }
+    return watermark
 }

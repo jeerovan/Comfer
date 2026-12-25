@@ -48,6 +48,8 @@ class JournalViewModel(application: Application, private val savedState: android
     val store = JournalStore(JournalDatabase.get(application)) {
         // Lack of an accessible enrollment leaves the new entry local for first merge.
         if (syncEnabled) try { enrollment.creationScope() } catch (_: Exception) { null } else null
+    }.also { store ->
+        if (syncEnabled) store.prepareConfirmed = { db, revision -> enrollment.prepareConfirmedJournal(db, revision) }
     }
     private var syncJob: kotlinx.coroutines.Job? = null
     private var syncAgain = false

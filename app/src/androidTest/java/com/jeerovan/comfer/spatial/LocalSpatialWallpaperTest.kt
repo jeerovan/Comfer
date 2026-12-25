@@ -10,6 +10,7 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
+import com.jeerovan.comfer.R
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Rule
@@ -18,6 +19,14 @@ import java.io.File
 
 class LocalSpatialWallpaperTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun activeOrbitAllowsOtherInteractionsToReachIdle() {
+        compose.setContent {
+            rememberWallpaperOrbit(enabled = true, active = true)
+            androidx.compose.material3.Text("Foreground")
+        }
+        compose.onNodeWithText("Foreground").assertIsDisplayed()
+    }
 
     @Test fun orbitFreezesWithoutFocusAndResumesWithoutElapsedTimeJump() {
         var active by mutableStateOf(true)
@@ -54,16 +63,16 @@ class LocalSpatialWallpaperTest {
                 SpatialProgressHint(active = false, failed = failed, progress = null, onRetry = { retried = true })
             }
         }
-        compose.onNodeWithContentDescription("Preparing spatial wallpaper").assertIsDisplayed()
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        compose.onNodeWithContentDescription(context.getString(R.string.local_spatial_preparing)).assertIsDisplayed()
         if (android.os.Build.VERSION.SDK_INT >= 26) {
-            val context = InstrumentationRegistry.getInstrumentation().targetContext
             val image = compose.onRoot().captureToImage().asAndroidBitmap()
             File(context.getExternalFilesDir(null), "local-spatial-progress.png").outputStream().use {
                 image.compress(Bitmap.CompressFormat.PNG, 100, it)
             }
         }
         compose.runOnIdle { failed = true }
-        compose.onNodeWithContentDescription("Could not prepare spatial effect. Tap to retry.").performClick()
+        compose.onNodeWithContentDescription(context.getString(R.string.local_spatial_retry)).performClick()
         compose.runOnIdle { assertTrue(retried) }
     }
 
@@ -101,7 +110,8 @@ class LocalSpatialWallpaperTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         LocalSpatialRepository.prepare(context, null, false)
         compose.setContent {
-            renderLocalSpatialWallpaper(true, 380f, 822f, path = null, ownWallpapers = false)
+            renderLocalSpatialWallpaper(true, 380f, 822f, path = null,
+                spatialEnabled = rememberLocalWallpaperChoice().spatial, ownWallpapers = false)
         }
         compose.runOnIdle { assertEquals(LocalSpatialStatus.Idle, LocalSpatialRepository.status.value) }
     }
@@ -142,7 +152,10 @@ class LocalSpatialWallpaperTest {
         try {
             prefs.edit().putBoolean(LOCAL_SPATIAL, true).commit()
             compose.setContent {
-                Box(Modifier.fillMaxSize()) { renderLocalSpatialWallpaper(false, 380f, 822f, path = source.path) }
+                Box(Modifier.fillMaxSize()) {
+                    renderLocalSpatialWallpaper(false, 380f, 822f, path = source.path,
+                        spatialEnabled = rememberLocalWallpaperChoice().spatial)
+                }
             }
             fun center(): Int {
                 compose.mainClock.advanceTimeBy(64)

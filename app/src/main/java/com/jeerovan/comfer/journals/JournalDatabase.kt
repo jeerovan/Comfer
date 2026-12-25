@@ -95,6 +95,29 @@ private const val JOURNAL_SEGMENTS_FIELDS = "sessionId, segmentId, entryId, CASE
 
 @Dao
 interface JournalRowQueries {
+    @Insert suspend fun insertDelivery(row: JournalDelivery): Long
+    @Insert suspend fun insertDeliveryPart(row: JournalDeliveryPart)
+    @Query("SELECT operation FROM journal_inbox WHERE scope=:scope AND wireId=:wire AND revision=:revision")
+    suspend fun deliveryOperation(scope: String, wire: String, revision: Long): String?
+    @Query("SELECT * FROM journal_inbox WHERE scope=:scope ORDER BY sequence LIMIT 1")
+    suspend fun firstDelivery(scope: String): JournalDelivery?
+    @Query("SELECT EXISTS(SELECT 1 FROM journal_inbox WHERE scope=:scope)")
+    suspend fun hasDeliveries(scope: String): Boolean
+    @Query("SELECT bytes FROM journal_inbox_parts WHERE sequence=:sequence AND kind=:kind ORDER BY part")
+    suspend fun deliveryParts(sequence: Long, kind: String): List<ByteArray>
+    @Query("DELETE FROM journal_inbox WHERE scope=:scope AND sequence=:sequence")
+    suspend fun finishDelivery(scope: String, sequence: Long): Int
+
+    @Query("""SELECT EXISTS(SELECT 1 FROM journal_upload_parts p JOIN journal_local_changes c
+        ON c.entryId=p.entryId AND c.mutationId=p.mutation
+        WHERE p.scope=:scope AND p.entryId=:id AND p.kind='header' AND p.part=0)""")
+    suspend fun hasPreparedUpload(scope: String, id: String): Boolean
+    @Insert suspend fun putUploadPart(part: JournalUploadPart)
+    @Query("SELECT bytes FROM journal_upload_parts WHERE scope=:scope AND entryId=:id AND mutation=:mutation AND kind=:kind ORDER BY part")
+    suspend fun uploadParts(scope: String, id: String, mutation: String, kind: String): List<ByteArray>
+    @Query("DELETE FROM journal_upload_parts WHERE scope=:scope AND entryId=:id AND mutation=:mutation")
+    suspend fun clearUploadParts(scope: String, id: String, mutation: String)
+
     @Query("SELECT * FROM journal_read_progress WHERE scope=:scope") suspend fun readProgress(scope: String): JournalReadProgress?
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun saveProgress(progress: JournalReadProgress)
     @Query("""SELECT l.* FROM journal_sync_links l JOIN journal_entries e ON l.entryId=e.id
@@ -103,6 +126,17 @@ interface JournalRowQueries {
     suspend fun changedLinked(scope: String): List<JournalSyncLink>
     @Query("SELECT entryId FROM journal_sync_purges WHERE scope=:scope ORDER BY entryId")
     suspend fun queuedPurges(scope: String): List<String>
+
+    @Query("""SELECT e.id FROM journal_entries e WHERE e.needsReview IS NULL
+        AND (e.deletedAt IS NULL OR e.deletedAt > :archiveCutoff)
+        AND NOT EXISTS (SELECT 1 FROM journal_sync_links l WHERE l.entryId=e.id)
+        AND NOT EXISTS (SELECT 1 FROM journal_creation_scopes s WHERE s.entryId=e.id)
+        AND NOT EXISTS (SELECT 1 FROM journal_merge_captures m WHERE m.copyId=e.id)
+        ORDER BY e.id""")
+    suspend fun unassignedMergeIds(archiveCutoff: Long): List<String>
+
+    @Query("SELECT * FROM journal_merge_captures WHERE scope=:scope AND copyId=:id")
+    suspend fun mergeCapture(scope: String, id: String): JournalMergeCapture?
 
     @Insert suspend fun rememberMerge(capture: JournalMergeCapture)
     @Query("SELECT * FROM journal_merge_captures WHERE scope=:scope ORDER BY copyId")
@@ -116,6 +150,7 @@ interface JournalRowQueries {
         JOIN journal_local_changes c ON c.entryId=e.id AND c.revision=e.revision
         WHERE s.scope=:scope AND NOT EXISTS
         (SELECT 1 FROM journal_sync_links l WHERE l.entryId=s.entryId)
+        AND NOT EXISTS (SELECT 1 FROM journal_merge_captures m WHERE m.copyId=s.entryId)
         ORDER BY s.entryId""")
     suspend fun unpublishedCreations(scope: String): List<String>
 
@@ -186,7 +221,7 @@ interface JournalRowQueries {
     @Query("SELECT $JOURNAL_SEGMENTS_FIELDS FROM journal_segments WHERE entryId=:id ORDER BY sessionId,segmentId") suspend fun segments(id: String): List<JournalSegment>
 }
 
-@Database(entities = [JournalEntry::class, JournalDraft::class, JournalSegment::class, JournalState::class, JournalLocalChange::class, JournalSyncLink::class, JournalSyncPurge::class, JournalCreationScope::class, JournalReadProgress::class, JournalMergeCapture::class], version = 10, exportSchema = true)
+@Database(entities = [JournalEntry::class, JournalDraft::class, JournalSegment::class, JournalState::class, JournalLocalChange::class, JournalSyncLink::class, JournalSyncPurge::class, JournalCreationScope::class, JournalReadProgress::class, JournalMergeCapture::class, JournalUploadPart::class, JournalDelivery::class, JournalDeliveryPart::class], version = 12, exportSchema = true)
 abstract class JournalDatabase : RoomDatabase() {
     private val activeJournalEditors = java.util.WeakHashMap<JournalStore, String>()
     @Synchronized internal fun openedEditor(store: JournalStore, id: String) { activeJournalEditors[store] = id }
@@ -224,6 +259,7 @@ class JournalConflict : IllegalStateException("Journal changed; reopen it before
 
 /** A transaction either consumes this exact durable draft or leaves it available for retry. */
 class JournalStore(val db: JournalDatabase, private val creationScope: () -> String? = { null }) {
+    internal var prepareConfirmed: (suspend (JournalDatabase, JournalCloudRevision) -> Unit)? = null
     private suspend fun insertCreation(entry: JournalEntry) {
         dao.insert(entry)
         creationScope()?.let { db.rawDao().rememberCreation(JournalCreationScope(entry.id, it)) }
@@ -237,8 +273,11 @@ class JournalStore(val db: JournalDatabase, private val creationScope: () -> Str
         observedGeneration = current
     }
     private suspend fun recordChange(entry: JournalEntry, editedAtMillis: Long) {
-        if (entry.needsReview == null) db.rawDao().recordChange(
-            JournalLocalChange(entry.id, entry.revision, UUID.randomUUID().toString(), editedAtMillis))
+        if (entry.needsReview != null) return
+        val change = JournalLocalChange(entry.id, entry.revision, UUID.randomUUID().toString(), editedAtMillis)
+        db.rawDao().recordChange(change)
+        if (db.rawDao().storageState()?.moduleLocked == true)
+            prepareConfirmed?.invoke(db, JournalCloudRevision(entry, change))
     }
 
     /** Resolve a complete local revision under the Journal lock before staging text or media.

@@ -15,8 +15,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import android.content.Intent
-import android.provider.Settings
+import com.jeerovan.comfer.notifications.openNotificationAccessSettings
 import android.content.Context
 import android.util.Log
 import androidx.compose.ui.geometry.Offset
@@ -57,10 +56,12 @@ internal fun widgetPositionPreferenceKey(
 
 internal const val DEFAULT_TIME_FONT_SIZE = 100
 internal const val DEFAULT_DATE_FONT_SIZE = 30
+private const val DEFAULT_SHOW_THEMED_TEXT = true
+private const val DEFAULT_WIDGET_GLASS_EFFECT = true
 
 data class SettingsUiState(
     val protectionTimeoutSeconds: Int = ProtectionSession.DEFAULT_SECONDS,
-    val autoWallpapers: Boolean = false,
+    val autoWallpapers: Boolean = DEFAULT_AUTO_WALLPAPERS,
     val wallpaperMotionEnabled: Boolean = true,
     val wallpaperDirectory: String? = null,
     val wallpaperFrequency:String = "Hourly",
@@ -71,8 +72,8 @@ data class SettingsUiState(
     val iconShape: Shape = CircleShape,
     val iconPackPackage: String? = null,
     val showThemedIcons: Boolean = false,
-    val showThemedText: Boolean = false,
-    val widgetGlassEffect: Boolean = false,
+    val showThemedText: Boolean = DEFAULT_SHOW_THEMED_TEXT,
+    val widgetGlassEffect: Boolean = DEFAULT_WIDGET_GLASS_EFFECT,
     val isLightHour: Boolean = true,
     val appListsVersion: Int = 0,
     val quickAppsLayout: String = "circular",
@@ -147,7 +148,8 @@ data class SettingsUiState(
     val notificationSize: Int = 18,
     val notificationLayoutId: Int = 1,
     val arrangeInAlphabeticalOrder: Boolean = false,
-    val shouldAppUpdatePromptUserCounter: Int = 0,
+    // Null only while loading. Zero is a valid saved counter during prompt cooldown.
+    val shouldAppUpdatePromptUserCounter: Int? = null,
     val themedColors: WallpaperThemeColors? = null,
     val isBatterySaver: Boolean = false,
     val topBarVisible: Boolean = false,
@@ -162,11 +164,11 @@ data class LauncherSettingsUiState(
     val appDrawerLayout: String = "circular",
     val appListsVersion: Int = 0,
     val arrangeInAlphabeticalOrder: Boolean = false,
-    val autoWallpapers: Boolean = false,
+    val autoWallpapers: Boolean = DEFAULT_AUTO_WALLPAPERS,
     val hasNotificationAccess: Boolean = false,
     val iconPackPackage: String? = null,
     val monochrome: Boolean = false,
-    val shouldAppUpdatePromptUserCounter: Int = 0,
+    val shouldAppUpdatePromptUserCounter: Int? = null,
     val showThemedIcons: Boolean = false,
     val wallpaperMotionEnabled: Boolean = true,
     val isBatterySaver: Boolean = false,
@@ -232,7 +234,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     private val DATE_RADIUS = "date_radius"
     private val DATE_HAS_SHADOW = "date_has_shadow"
     private val DATE_SHADOW_COLOR = "date_shadow_color"
-    private val SHOW_WEATHER_WIDGET = "show_weather_widget"
     private val WEATHER_LATITUDE = "weather_latitude"
     private val WEATHER_LONGITUDE = "weather_longitude"
     private val WEATHER_TEMPERATURE_C = "weather_temperature_c"
@@ -307,6 +308,11 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         _uiState.update { it.copy(protectionTimeoutSeconds = seconds) }
     }
 
+    internal suspend fun refreshRestoredHome() {
+        settingsLoadJob?.join()
+        loadSettings()
+    }
+
     fun loadSettings() {
         if (settingsLoadJob?.isActive == true) return
         val loadStartedAtMs = android.os.SystemClock.elapsedRealtime()
@@ -327,7 +333,9 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             val iconShape  = PreferenceManager.getIconShape(getApplication())
             val iconPackPackage = PreferenceManager.getIconPack(getApplication())
             val showThemedIcons = PreferenceManager.getThemedIcons(getApplication())
-            val showThemedText = PreferenceManager.getBoolean(getApplication(),SHOW_THEMED_TEXT,false)
+            val showThemedText = PreferenceManager.getBoolean(
+                getApplication(), SHOW_THEMED_TEXT, DEFAULT_SHOW_THEMED_TEXT
+            )
             val isLightHour = PreferenceManager.isLightHour(getApplication())
             val appListUpdateCounter = PreferenceManager.getAppListVersion(getApplication())
             val quickAppsLayout = PreferenceManager.getQuickAppsLayout(getApplication())
@@ -408,7 +416,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             val dateShadowColor = Color(PreferenceManager.getInt(getApplication(),DATE_SHADOW_COLOR,Color.White.toArgb()))
             val showWeatherWidget = PreferenceManager.getBoolean(
                 getApplication(),
-                SHOW_WEATHER_WIDGET,
+                PreferenceManager.SHOW_WEATHER_WIDGET,
                 false,
             )
             val weatherLatitude = PreferenceManager.getString(
@@ -497,7 +505,9 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                         iconPackPackage = iconPackPackage,
                         showThemedIcons = showThemedIcons,
                         showThemedText = showThemedText,
-                        widgetGlassEffect = PreferenceManager.getBoolean(getApplication(), WIDGET_GLASS_EFFECT, false),
+                        widgetGlassEffect = PreferenceManager.getBoolean(
+                            getApplication(), WIDGET_GLASS_EFFECT, DEFAULT_WIDGET_GLASS_EFFECT
+                        ),
                         isLightHour = isLightHour,
                         appListsVersion = appListUpdateCounter,
                         quickAppsLayout = quickAppsLayout,
@@ -1308,8 +1318,11 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun setWeatherWidgetEnabled(enabled: Boolean) {
+        // A guided Inbox result can arrive while Home is reloading notification access.
+        val pendingLoad = settingsLoadJob
         viewModelScope.launch(Dispatchers.IO) {
-            PreferenceManager.setBoolean(getApplication(), SHOW_WEATHER_WIDGET, enabled)
+            PreferenceManager.setBoolean(getApplication(), PreferenceManager.SHOW_WEATHER_WIDGET, enabled)
+            pendingLoad?.join()
             val current = _uiState.value
             val widgetIds = getWidgetIds(
                 current.showBatteryIcon,
@@ -1546,8 +1559,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         return MyNotificationListenerService.hasAccess(context)
     }
     fun requestNotificationPermission(context: Context) {
-        val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
-        context.startActivity(intent)
+        openNotificationAccessSettings(context)
     }
     fun signalToChangeWallpaper(){
         viewModelScope.launch {

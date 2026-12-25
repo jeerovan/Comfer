@@ -461,4 +461,6 @@
     <string name="tasks_reorder_hint">Houd een taak ingedrukt en sleep deze om de volgorde te wijzigen.</string>
     <string name="tasks_list_hint">Tik op de naam van de takenlijst om de naam te wijzigen of de lijst te verwijderen.</string>
     <string name="module_purple">Paars</string>
+    <string name="tasks_open_failed">Taken kunnen niet worden geopend. Ontgrendel je telefoon en controleer de vrije ruimte. Je opgeslagen taken zijn niet gereset.</string>
+    <string name="tasks_component_unavailable">Een onderdeel voor Taken is niet beschikbaar. Controleer op Google Play of er een update voor Comfer is. Wis de appgegevens niet.</string>
 </resources>

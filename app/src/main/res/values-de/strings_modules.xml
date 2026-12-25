@@ -461,4 +461,6 @@
     <string name="tasks_reorder_hint">Halten Sie eine Aufgabe gedrückt und ziehen Sie sie, um sie neu anzuordnen.</string>
     <string name="tasks_list_hint">Tippen Sie auf den Namen der Aufgabenliste, um die Liste umzubenennen oder zu löschen.</string>
     <string name="module_purple">Lila</string>
+    <string name="tasks_open_failed">Aufgaben konnten nicht geöffnet werden. Entsperre dein Telefon und prüfe den freien Speicherplatz. Deine gespeicherten Aufgaben wurden nicht zurückgesetzt.</string>
+    <string name="tasks_component_unavailable">Eine für Aufgaben benötigte Komponente ist nicht verfügbar. Prüfe bei Google Play, ob es ein Update für Comfer gibt. Lösche die App-Daten nicht.</string>
 </resources>

@@ -16,6 +16,8 @@
     <string name="close">بند کریں</string>
     <string name="applications">ایپس</string>
     <string name="contacts">رابطے</string>
+    <string name="contacts_empty">کوئی رابطہ نہیں ہے</string>
+    <string name="contacts_unavailable">رابطے دستیاب نہیں ہیں</string>
     <string name="search">تلاش کریں</string>
 
     <string name="requires_contact_permission">
@@ -319,6 +321,7 @@
     <string name="show_hide_status_bar">اسٹیٹس بار دکھائیں/چھپائیں</string>
     <string name="more_from_jeerovan">Jeerovan کی مزید ایپس</string>
     <string name="parcel_party_subtitle">کیا آپ کو پہیلیاں پسند ہیں؟</string>
+    <string name="panic_rush_subtitle">کیا آپ ایک پہیے پر توازن برقرار رکھ سکتے ہیں؟</string>
     <string name="fife_subtitle">انکرپٹڈ کلاؤڈ اسٹوریج</string>
     <string name="scroll_speed">اسکرول کی رفتار</string>
     <string name="title_glass_effect">شیشے کا اثر</string>

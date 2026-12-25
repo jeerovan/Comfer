@@ -461,4 +461,6 @@
     <string name="tasks_reorder_hint">Tahan tugas, lalu seret untuk menyusun ulang.</string>
     <string name="tasks_list_hint">Tekan nama daftar tugas untuk mengganti nama atau menghapus daftar.</string>
     <string name="module_purple">Ungu</string>
+    <string name="tasks_open_failed">Tugas tidak dapat dibuka. Buka kunci ponsel dan periksa ruang kosong. Tugas yang disimpan tidak diatur ulang.</string>
+    <string name="tasks_component_unavailable">Komponen yang diperlukan untuk Tugas tidak tersedia. Periksa pembaruan Comfer di Google Play. Jangan hapus data aplikasi.</string>
 </resources>

@@ -18,6 +18,17 @@ class LauncherBillingSessionTest {
     private class Fixture {
         var time: Instant = Instant.parse("2026-01-01T00:00:00Z")
         val record = MemoryRecord()
+        val qa = BuildConfig.BUILD_TYPE == "jeeroQa"
+        val pilot = BuildConfig.JEERO_SIGNING_PROFILE == "pilot"
+        val scope = if (qa) "pq-pilot-b:staging" else "comfer:production"
+        val root = BuildConfig.JEERO_AUTH_ORIGIN + if (qa) "/v1/projects/pq-pilot-b/environments/staging"
+            else "/v1/projects/comfer/environments/production"
+        val routes = java.util.Collections.synchronizedList(mutableListOf<String>())
+        var algorithm = if (pilot) "ML-DSA-65" else "EdDSA"
+        var audience = (if (pilot) "jeero-pq-v2:" else "jeero:") + scope
+        var issuer = "$root/auth"
+        var subject: String? = null
+        var failToken = false
         var sessions = 0
         var issued = 0
         var calls = 0
@@ -34,6 +45,7 @@ class LauncherBillingSessionTest {
         val tokensUsed = java.util.Collections.synchronizedList(mutableListOf<String>())
         fun api(state: LauncherSessionState = LauncherSessionState()) = PlayBillingAccount(record, ::http, { time }, state)
         private fun http(url: String, body: JSONObject?, bearer: String?, headers: Map<String,String>): JSONObject? {
+            routes.add(url)
             return when {
                 url.endsWith("/sign-in/email-otp") -> {
                     credential = "session-$owner"
@@ -49,9 +61,13 @@ class LauncherBillingSessionTest {
                 url.endsWith("/token") -> {
                     issued++
                     check(bearer == credential)
-                    val claims = JSONObject().put("sub",owner).put("exp",time.epochSecond + tokenLifetime)
-                    val part = Base64.getUrlEncoder().withoutPadding().encodeToString(claims.toString().toByteArray())
-                    JSONObject().put("token","header.$part.$issued").also {
+                    if (failToken) throw BillingResponse(503, "unavailable")
+                    val claims = JSONObject().put("sub",subject ?: owner).put("exp",time.epochSecond + tokenLifetime)
+                        .put("iss",issuer).put("aud",audience)
+                    fun encode(value: JSONObject) = Base64.getUrlEncoder().withoutPadding()
+                        .encodeToString(value.toString().toByteArray())
+                    val header = encode(JSONObject().put("alg",algorithm))
+                    JSONObject().put("token","$header.${encode(claims)}.$issued").also {
                         if (rotateOnToken) { credential = "rotated-$issued"; it.put("sessionCredential", credential) }
                     }
                 }
@@ -67,6 +83,79 @@ class LauncherBillingSessionTest {
             }
         }
         fun login(api: PlayBillingAccount) = runBlocking { api.signIn("user@example.test","000000") }
+    }
+
+    @Test fun buildSelectsOnlyTheTokenRouteAndKeepsTheIssuer() {
+        val f = Fixture()
+        val api = f.api()
+        f.login(api)
+        assertTrue(runBlocking { api.subscribed() })
+        val native = f.root + "/native/auth/"
+        assertEquals(listOf(native+"sign-in/email-otp", native+"get-session",
+            if (f.pilot) f.root+"/pq-v2/token" else native+"token",
+            api.origin+"/v1/account/status"), f.routes)
+        assertEquals(f.root+"/auth", api.issuer)
+        if (f.qa) {
+            val isolatedId = "com.jeerovan.comfer.jeeroqa"
+            if (BuildConfig.JEERO_AUTH_ORIGIN == "https://probe.invalid") {
+                assertEquals(isolatedId, BuildConfig.APPLICATION_ID)
+            } else {
+                assertTrue(BuildConfig.APPLICATION_ID.startsWith("$isolatedId.run"))
+            }
+            assertEquals(BuildConfig.JEERO_AUTH_ORIGIN.replace("probe.invalid", "comfer.invalid")
+                .replace("-auth.", "-comfer."), api.origin)
+        }
+    }
+
+    @Test fun qaRejectsWrongProfileOrAccountBeforeWorkerAccess() {
+        if (BuildConfig.BUILD_TYPE != "jeeroQa") return
+        for (field in listOf("alg", "aud", "iss", "sub")) {
+            val f = Fixture()
+            val api = f.api()
+            f.login(api)
+            when (field) {
+                "alg" -> f.algorithm = if (f.pilot) "EdDSA" else "ML-DSA-65"
+                "aud" -> f.audience = "jeero:another:staging"
+                "iss" -> f.issuer = "https://other.invalid/auth"
+                "sub" -> f.subject = "other"
+            }
+            assertThrows(IllegalStateException::class.java) { runBlocking { api.subscribed() } }
+            assertEquals(0, f.calls)
+            assertEquals(1, f.issued)
+            assertNotNull(f.record.saved)
+        }
+    }
+
+    @Test fun failedIssuanceRetriesTheSelectedProfileWithTheSavedSession() {
+        val f = Fixture()
+        val api = f.api()
+        f.login(api)
+        f.failToken = true
+        assertThrows(BillingResponse::class.java) { runBlocking { api.subscribed() } }
+        assertEquals(0, f.calls)
+        f.failToken = false
+        assertTrue(runBlocking { api.subscribed() })
+        val selected = f.root + if (f.pilot) "/pq-v2/token" else "/native/auth/token"
+        assertEquals(listOf(selected, selected), f.routes.filter { it.endsWith("/token") })
+        assertEquals(1, f.calls)
+    }
+
+    @Test fun savedDeliveryNeedsTheVerifiedOwnerAndUnexpiredSessionAfterRestart() {
+        val f = Fixture()
+        val api = f.api()
+        f.login(api)
+        assertFalse(api.canApplySavedDelivery(requireNotNull(api.localOwner())))
+        assertTrue(runBlocking { api.subscribed() })
+        val restarted = f.api()
+        val owner = requireNotNull(restarted.localOwner())
+        f.time = f.time.plusSeconds(f.tokenLifetime + 1)
+        assertTrue(restarted.canApplySavedDelivery(owner))
+        assertFalse(restarted.canApplySavedDelivery("different" to owner.second))
+        assertFalse(restarted.canApplySavedDelivery(owner.first to owner.second + 1))
+        f.time = f.expiry
+        assertFalse(restarted.canApplySavedDelivery(owner))
+        assertEquals(1, f.sessions)
+        assertEquals(1, f.issued)
     }
 
     @Test fun warmBillingAndEnrollmentShareTheVerifiedSession() {
@@ -193,6 +282,41 @@ class LauncherBillingSessionTest {
         assertEquals(2,f.issued)
         assertEquals(2,f.tokensUsed.distinct().size)
         assertEquals("rotated-2",f.record.read()!!.getString("credential"))
+    }
+
+    @Test fun layoutWaitsForInstallationWithoutBlockingJournalSessionCheck() {
+        val fixture = Fixture()
+        val state = LauncherSessionState()
+        val home = fixture.api(state)
+        val journal = fixture.api(state)
+        fixture.login(home)
+        val owner = requireNotNull(home.localOwner())
+        home.ensureVerifiedSession(owner)
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(2)
+        val seconds = java.util.concurrent.TimeUnit.SECONDS
+        val started = java.util.concurrent.CompletableFuture<Thread>()
+        try {
+            // Journal owns the installation guard. Home needs the same guard
+            // to look up the active enrollment inside its verified callback.
+            val result = synchronized(InstallationLossWatch) {
+                val layout = pool.submit<Boolean> {
+                    started.complete(Thread.currentThread())
+                    home.applyForVerifiedSession(owner) {
+                        synchronized(InstallationLossWatch) { check(home.localOwner() == owner) }
+                    }
+                    true
+                }
+                val worker = started.get(5, seconds)
+                val deadline = System.nanoTime() + seconds.toNanos(5)
+                while (worker.state != Thread.State.BLOCKED && System.nanoTime() < deadline) Thread.yield()
+                assertEquals(Thread.State.BLOCKED, worker.state)
+                // A bounded independent read detects inversion without hanging the JVM.
+                assertEquals(owner, pool.submit<Pair<String, Long>?> { journal.localOwner() }.get(3, seconds))
+                journal.applyForVerifiedSession(owner) {}
+                layout
+            }
+            assertTrue(result.get(5, seconds))
+        } finally { pool.shutdownNow() }
     }
 
     @Test fun concurrentWorkerReadsShareOneIssuerRefresh() {

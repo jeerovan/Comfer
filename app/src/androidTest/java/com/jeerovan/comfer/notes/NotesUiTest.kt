@@ -109,6 +109,56 @@ class NotesUiTest {
         compose.waitUntil(10000){compose.onAllNodesWithTag("notes-editor").fetchSemanticsNodes().isNotEmpty()}
         compose.onNodeWithTag("notes-editor").assertTextContains("$marker\nBody line\nLast line")
     }
+    @Test fun legacyChecklistTogglesAndUndoesWithoutLosingIdentity() {
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val store=NotesStore(NotesDatabase.get(context))
+        val old=NoteContent(title="Legacy ${System.nanoTime()}",checklist=true,
+            items=listOf(NoteItem("keep-a","Milk"),NoteItem("keep-b","Bread",true)))
+        compose.waitUntil(15000){compose.onAllNodesWithTag("notes-search-row").fetchSemanticsNodes().isNotEmpty()}
+        val id=runBlocking {
+            store.initialize()
+            val match=store.snapshot().notes.firstOrNull {
+                it.content.title.matches(Regex("Legacy [0-9]+")) &&
+                    it.content.text=="[ ] Milk\n[x] Bread" &&
+                    it.content.marks.map {m->m.value}==listOf("keep-a","keep-b")
+            }
+            if(match!=null) match.id else {
+                val draft=store.commit(store.newDraft(NoteContent(title=old.title)))
+                store.finishDraft(draft)
+                store.mutate(draft.note.id,draft.note.revision) { it.copy(content=old) }.id
+            }
+        }
+        val legacy=runBlocking{requireNotNull(store.note(id))}
+        assertEquals("[ ] Milk\n[x] Bread",legacy.content.text)
+        assertEquals(listOf("keep-a","keep-b"),legacy.content.marks.map { it.value })
+        // The persisted QA collection can have enough pinned cards to fill the lazy grid.
+        if (compose.onAllNodesWithTag("note-$id").fetchSemanticsNodes().isEmpty()) {
+            compose.onNodeWithContentDescription("Search notes").performClick()
+            compose.onNodeWithTag("notes-search").performTextInput(legacy.content.title)
+        }
+        fun saved(text:String) {
+            compose.waitUntil(15000) { runBlocking { store.note(id)?.content?.text == text } }
+            val committed=runBlocking { requireNotNull(store.note(id)) }
+            assertEquals(text,committed.content.text)
+            assertEquals(listOf("keep-a","keep-b"),committed.content.marks.map { it.value })
+        }
+        compose.waitUntil(15000){compose.onAllNodesWithTag("note-$id").fetchSemanticsNodes().isNotEmpty()}
+        compose.onNodeWithTag("note-$id").performClick()
+        compose.waitUntil(10000){compose.onAllNodesWithTag("notes-editor").fetchSemanticsNodes().isNotEmpty()}
+        val actions=compose.onNodeWithTag("notes-editor").fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsActions.CustomActions]
+        compose.runOnIdle { assertTrue(actions.first{it.label.startsWith("Check item")}.action()) }
+        compose.onNodeWithTag("notes-editor").assertTextContains(legacy.content.title+"\n[x] Milk\n[x] Bread")
+        saved("[x] Milk\n[x] Bread")
+        compose.onNodeWithContentDescription("Undo edit").performClick()
+        saved("[ ] Milk\n[x] Bread")
+        androidx.test.espresso.Espresso.closeSoftKeyboard()
+        androidx.test.espresso.Espresso.pressBack()
+        compose.waitUntil(10000){compose.onAllNodesWithTag("note-$id").fetchSemanticsNodes().isNotEmpty()}
+        runBlocking {
+            val note=requireNotNull(store.note(id))
+            store.purge(store.mutate(id,note.revision){it.copy(deletedAt=System.currentTimeMillis())})
+        }
+    }
     @Test fun mixedChecklistAndProseAutosaveWithoutSeparateType() {
         blankEditor()
         compose.onNodeWithTag("notes-editor").performTextReplacement("Mixed note\nBefore\n[ ] Item\nAfter")

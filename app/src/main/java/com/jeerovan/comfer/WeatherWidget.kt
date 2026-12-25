@@ -142,7 +142,7 @@ fun WeatherWidget(
     } else {
         foregroundColor
     }
-    val weatherColor = widgetGlassColor(settings, baseColor, glassBackground)
+    val weatherColor = rememberWidgetInk(settings, baseColor, glassBackground)
     val shadowColor = widgetShadowColor(weatherColor).toArgb()
     val borderColor = if (editMode) weatherColor else Color.Transparent
     val status = when {
@@ -154,6 +154,7 @@ fun WeatherWidget(
         else -> WeatherStatus.Available
     }
     val temperature = currentWeather?.temperatureC ?: settings.weatherTemperatureC
+    val backdrop = settings.glassTextBackground
     val label = stringResource(status.label)
 
     Box(
@@ -171,15 +172,17 @@ fun WeatherWidget(
             fontWeight = FontWeight.Light,
             shadowColor = shadowColor,
             glass = settings.widgetGlassEffect,
+            glassBackground = backdrop,
+        glassFinish = WidgetGlassFinish.Detail,
         ) else if (status.loading) {
             CircularProgressIndicator(
                 modifier = Modifier.size(24.dp).semantics { contentDescription = label },
-                color = weatherColor, trackColor = Color(shadowColor).copy(alpha = weatherColor.alpha * .45f),
+                color = weatherColor, trackColor = widgetShadowColor(weatherColor).copy(alpha = weatherColor.alpha * .45f),
                 strokeWidth = 2.dp,
             )
         } else if (status.needsSetup || status == WeatherStatus.NoFix) {
             Text(label, color = weatherColor, style = MaterialTheme.typography.labelLarge.copy(
-                shadow = Shadow(Color(shadowColor).let { it.copy(alpha = it.alpha * weatherColor.alpha) },
+                shadow = Shadow(widgetShadowColor(weatherColor).let { it.copy(alpha = it.alpha * weatherColor.alpha) },
                     Offset(1f, 2f), 4f),
             ))
         } else {

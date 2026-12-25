@@ -57,7 +57,8 @@ class InternalNavigationHomeTest {
         compose.waitUntil(15_000) { compose.onAllNodesWithTag("home-gesture-surface").fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty() }
     }
     private fun longPressHome() {
-        compose.onNodeWithTag("home-gesture-surface").performTouchInput { longClick(Offset(width * .08f, height * .62f)) }
+        // Stay above the Quick icons even when the Home gesture surface is short.
+        compose.onNodeWithTag("home-gesture-surface").performTouchInput { longClick(Offset(width * .08f, height * .28f)) }
         compose.waitForIdle()
     }
     @Test fun rejectedSettingsGestureCanRetryWithoutLosingHomeOrGuide() {
@@ -77,17 +78,21 @@ class InternalNavigationHomeTest {
         compose.waitUntil(5_000) { PreferenceManager.getBoolean(context, HomeGuideStep.SETTINGS.preferenceKey, false) }
         Espresso.pressBack()
         home()
-        compose.onNodeWithContentDescription("Workspace").performClick()
+        compose.onNodeWithContentDescription(compose.activity.getString(R.string.home_workspace)).performClick()
         compose.onNodeWithTag("workspace-module-search").assertIsDisplayed()
         Espresso.pressBack()
         home()
     }
     @Test fun workspaceModulesAndInboxRetainNormalNavigation() {
         val homeTask = compose.activity.taskId
-        for ((label, type) in listOf("Tasks" to TasksActivity::class.java, "Journal" to JournalActivity::class.java, "Notes" to NotesActivity::class.java)) {
+        for ((label, type) in listOf(
+            R.string.workspace_tasks to TasksActivity::class.java,
+            R.string.journal_title to JournalActivity::class.java,
+            R.string.workspace_notes to NotesActivity::class.java,
+        )) {
             home()
-            compose.onNodeWithContentDescription("Workspace").performClick()
-            compose.onNodeWithContentDescription(label).performClick()
+            compose.onNodeWithContentDescription(compose.activity.getString(R.string.home_workspace)).performClick()
+            compose.onNodeWithContentDescription(compose.activity.getString(label)).performClick()
             compose.waitUntil(15_000) { resumed(type) != null }
             assertEquals(homeTask, resumed(type)!!.taskId)
             if (type == JournalActivity::class.java) compose.waitUntil(15_000) { compose.onAllNodesWithTag("journal-composer").fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty() }

@@ -56,7 +56,10 @@ class LauncherNoteOrderWriterTest {
         assertEquals(NoteGroupOrder(listOf(b,a),stamp),result)
         assertNull(file)
     }
-    @Test fun concurrentGroupUpdateRebasesCreationAndKeepsUnknownPeerMember() {
+    @Test fun concurrentGroupUpdateRebasesCreationAndKeepsUnknownPeerMember() = checkConcurrentCreation(false)
+    @Test fun lockedCreationUsesSavedPlacementAndExcludesUnpublishedSiblings() = checkConcurrentCreation(true)
+
+    private fun checkConcurrentCreation(locked:Boolean) {
         fun id()=UUID.randomUUID().toString()
         val scope=EnrollmentScope("subject",id(),id(),null)
         val key=ByteArray(32){ it.toByte() }
@@ -102,8 +105,12 @@ class LauncherNoteOrderWriterTest {
             override fun read()=saved
             override fun write(value:JSONObject){saved=value}
             override fun clear(){saved=null}
-        } },{ mapOf(group to listOf(note.id,prior)) },{emptyMap()},{},{})
-        val reply=writer.content(original)
+         } },{
+            check(!locked) { "Locked replay read the view store" }
+            mapOf(group to listOf(note.id,prior))
+        },{emptyMap()},{},{})
+        val unpublished=id()
+        val reply=if(locked) writer.content(original) { listOf(unpublished,note.id,prior) } else writer.content(original)
         assertEquals(2,writes.size)
         val members=writes.last().getJSONArray("members")
         assertEquals(2,members.length())

@@ -15,8 +15,12 @@ internal class LauncherNotePayloads(
     private val get: (String, Int, Int) -> ByteArray, private val put: (String, Int, ByteArray) -> JSONObject,
     private val purpose: String = "entity-payload",
 ) {
-    init { require(purpose in setOf("entity-payload","journal-photo","journal-payload")) }
-    private val prefix = if (purpose == "entity-payload") "$slot.note.payload" else "$slot.note.$purpose"
+    init { require(purpose in setOf("entity-payload","journal-photo","journal-payload","launcher-wallpaper")) }
+    private val prefix = when (purpose) {
+        "entity-payload" -> "$slot.note.payload"
+        "launcher-wallpaper" -> "$slot.layout.wallpaper"
+        else -> "$slot.note.$purpose"
+    }
     private val partSize = 5 * 1024 * 1024
     private fun path(id: String, suffix: String): File {
         require(canonicalNoteId(id))
@@ -26,10 +30,7 @@ internal class LauncherNotePayloads(
     fun stage(bytes: ByteArray): String = stageObject(bytes, UUID.randomUUID().toString())
 
     fun stageObject(bytes: ByteArray, id: String): String {
-        val file = AtomicFile(path(id, "out"))
-        val output = file.startWrite()
-        try { output.write(bytes); file.finishWrite(output) }
-        catch (e: Exception) { file.failWrite(output); throw e }
+        writeStagedPayload(path(id, "out"), bytes)
         return id
     }
     private fun call(route: String, data: JSONObject): JSONObject {
@@ -167,4 +168,11 @@ internal class LauncherNotePayloads(
         }
         return bytes
     }
+}
+
+internal fun writeStagedPayload(target: File, bytes: ByteArray) {
+    val file = AtomicFile(target)
+    val output = file.startWrite()
+    try { output.write(bytes); file.finishWrite(output) }
+    catch (e: Exception) { file.failWrite(output); throw e }
 }

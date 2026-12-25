@@ -461,4 +461,6 @@
     <string name="tasks_reorder_hint">按住任务,然后拖动以重新排序。</string>
     <string name="tasks_list_hint">点按任务列表名称以重命名或删除列表。</string>
     <string name="module_purple">紫色</string>
+    <string name="tasks_open_failed">无法打开任务。请解锁手机并检查可用空间。已保存的任务未被重置。</string>
+    <string name="tasks_component_unavailable">任务所需的组件不可用。请前往 Google Play 检查 Comfer 是否有更新。请勿清除应用数据。</string>
 </resources>

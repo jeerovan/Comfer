@@ -343,4 +343,9 @@
     <string name="guide_last_refresh_label">Ahyrky täzeleme</string>
     <string name="weather_enable_location">Ýerleşýän ýeri aç</string>
     <string name="weather_location_unavailable">Ýerleşýän ýer elýeterli däl</string>
+    <string name="notification_access_prompt_title">Hiç bir bildirişi sypdyrmaň</string>
+    <string name="notification_access_prompt_body">Bildirişleri we programma nyşanlaryndaky bellikleri baş ekranda görmek hem-de bildirişleri gelen gutyňyzda dolandyrmak üçin Comfer-e bildirişleriňizi okamaga rugsat beriň. Android sazlamalarynda Comfer-i saýlap, bildirişlere girişi açyň.</string>
+    <string name="notification_access_enable">Girişi aç</string>
+    <string name="notification_access_later">Soňrak</string>
+    <string name="weather_setup_body">Häzirki temperaturany baş ekranda görüň. Comfer ýerli howa maglumatyny Open-Meteo-dan almak üçin takmynan ýerleşýän ýeriňizi ulanýar.</string>
 </resources>

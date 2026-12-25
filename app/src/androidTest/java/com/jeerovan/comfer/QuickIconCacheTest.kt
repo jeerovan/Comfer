@@ -20,6 +20,68 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 class QuickIconCacheTest {
+    @Test fun changingOnePackageDoesNotRehashUnrelatedIconsInEitherTier() {
+        val resources = InstrumentationRegistry.getInstrumentation().targetContext.resources
+        var unrelatedHashes = 0
+        val splits = object : AbstractList<String>() {
+            override val size = 1
+            override fun get(index: Int) = "fixture.apk"
+            override fun hashCode(): Int {
+                unrelatedHashes++
+                return super.hashCode()
+            }
+        }
+        val home = AppIconCache.Key("changed", "changed/Home", 0)
+        val second = home.copy(componentName = "changed/Second")
+        val work = home.copy(userHash = 10)
+        val quick = AppIconCache.Key("other", "other/Home", 0, splitPaths = splits)
+        val drawer = quick.copy(componentName = "other/Second")
+        AppIconCache.clearCache()
+        try {
+            AppIconCache.preferQuick(listOf(home, quick))
+            for (key in listOf(home, second, work, quick, drawer)) {
+                AppIconCache.getOrLoad(key, resources) { ColorDrawable(Color.RED) }
+            }
+            assertTrue("Hash probe must be active", unrelatedHashes > 0)
+            unrelatedHashes = 0
+            AppIconCache.removePackage(home.packageName, home.userHash)
+            assertEquals("Package callbacks must not rehash unrelated icons", 0, unrelatedHashes)
+            assertNull(AppIconCache.getIcon(home, resources))
+            assertNull(AppIconCache.getIcon(second, resources))
+            for (key in listOf(work, quick, drawer)) assertNotNull(AppIconCache.getIcon(key, resources))
+            assertEquals(setOf("changed", "other"), AppIconCache.drawerPackagesInCache())
+            AppIconCache.preferQuick(listOf(drawer))
+            assertEquals(setOf("changed"), AppIconCache.drawerPackagesInCache())
+            AppIconCache.removePackage(drawer.packageName, drawer.userHash)
+            assertNull(AppIconCache.getIcon(drawer, resources))
+            assertNotNull(AppIconCache.getIcon(work, resources))
+        } finally {
+            AppIconCache.clearCache()
+            AppIconCache.preferQuick(emptyList())
+        }
+    }
+
+    @Test fun drawerPackageHintsFollowCapacityEvictionAndMemoryTrim() {
+        val resources = InstrumentationRegistry.getInstrumentation().targetContext.resources
+        val allocation = Bitmap.createBitmap(512, 512, Bitmap.Config.ARGB_8888)
+        val keys = List(10) { AppIconCache.Key("fixture.$it", "fixture.$it/Home", 0) }
+        AppIconCache.clearCache()
+        try {
+            keys.forEach { key ->
+                AppIconCache.getOrLoad(key, resources) { BitmapDrawable(resources, allocation) }
+            }
+            assertNull(AppIconCache.getIcon(keys.first(), resources))
+            assertNotNull(AppIconCache.getIcon(keys.last(), resources))
+            val resident = keys.filter { AppIconCache.getIcon(it, resources) != null }
+            assertEquals(resident.map { it.packageName }.toSet(), AppIconCache.drawerPackagesInCache())
+            AppIconCache.clearCache()
+            assertTrue(AppIconCache.drawerPackagesInCache().isEmpty())
+        } finally {
+            AppIconCache.clearCache()
+            allocation.recycle()
+        }
+    }
+
     @Test fun visibleQuickIconSurvivesDrawerCachePressureOnAndroid11() {
         assumeTrue(Build.VERSION.SDK_INT == Build.VERSION_CODES.R)
         val context = InstrumentationRegistry.getInstrumentation().targetContext

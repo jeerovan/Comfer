@@ -461,4 +461,6 @@
     <string name="tasks_reorder_hint">ஒரு பணியை பிடித்து, அதை மறுவரிசைப்படுத்த இழுக்கவும்.</string>
     <string name="tasks_list_hint">பட்டியலை மறுபெயரிட அல்லது நீக்க பணி பட்டியலின் பெயரை சொடுக்கவும்.</string>
     <string name="module_purple">ஊதா</string>
+    <string name="tasks_open_failed">பணிகளைத் திறக்க முடியவில்லை. மொபைலின் பூட்டைத் திறந்து காலி இடத்தைச் சரிபார்க்கவும். சேமித்த பணிகள் மீட்டமைக்கப்படவில்லை.</string>
+    <string name="tasks_component_unavailable">பணிகளுக்குத் தேவையான ஒரு கூறு கிடைக்கவில்லை. Google Play இல் Comfer புதுப்பிப்பு உள்ளதா எனப் பார்க்கவும். ஆப்ஸ் தரவை அழிக்க வேண்டாம்.</string>
 </resources>

@@ -11,7 +11,39 @@ internal val taskJson = Json { encodeDefaults = true; ignoreUnknownKeys = true }
 internal fun taskId() = UUID.randomUUID().toString()
 
 @Serializable @Entity(tableName = "task_lists")
-data class TaskList(@PrimaryKey val id: String = taskId(), val name: String, val position: Int = 0)
+data class TaskList @androidx.room.Ignore constructor(
+    @PrimaryKey val id: String = taskId(), val name: String, val position: Int = 0,
+    @kotlinx.serialization.Transient val renameMicros: Long? = null,
+    @kotlinx.serialization.Transient val renameId: String? = null,
+    @androidx.room.Ignore @kotlinx.serialization.Transient val authoredName: String? = null,
+) {
+    constructor(id: String, name: String, position: Int, renameMicros: Long?, renameId: String?) :
+        this(id, name, position, renameMicros, renameId, null)
+
+    internal fun authored() = if (authoredName == null) this else copy(name = authoredName, authoredName = null)
+}
+
+// Preserve raw names in Room and on the wire. Only the visible snapshot
+// needs distinct labels. Reserve real names before allocating any suffixes.
+internal fun List<TaskList>.displayLabels(): List<TaskList> {
+    val reserved = mapTo(hashSetOf()) { it.name.trim().lowercase() }
+    val shown = hashSetOf<String>()
+    val adjusted = mutableMapOf<String, TaskList>()
+    for (list in sortedBy { it.id }) {
+        val name = list.name.trim()
+        if (shown.add(name.lowercase())) continue
+        var number = 2
+        while (true) {
+            val suffix = " (" + number++ + ")"
+            val label = name.take(200 - suffix.length).dropLastWhile { it.isHighSurrogate() } + suffix
+            if (reserved.add(label.lowercase())) {
+                adjusted[list.id] = list.copy(name = label, authoredName = list.name)
+                break
+            }
+        }
+    }
+    return if (adjusted.isEmpty()) this else map { adjusted[it.id] ?: it }
+}
 
 @Serializable @Entity(tableName = "tasks")
 data class TaskItem(

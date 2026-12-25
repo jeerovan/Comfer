@@ -34,7 +34,15 @@ internal typealias BillingHttp = (String, JSONObject?, String?, Map<String,Strin
 /** One scoped session, encrypted with an installation-local key and excluded from device backups. */
 internal class BillingSessionFile(context: Context, name: String = "comfer-billing.session",
     private val alias: String = "comfer.billing.session.v1") : BillingRecordStore {
-    private val file = AtomicFile(File(context.noBackupFilesDir, name))
+    // AtomicFile can restore its backup on read, even while another handle is
+    // committing. Share a bounded set of monitors across all handles in the
+    // launcher process. Keep encryption and network work outside the file lock.
+    private companion object {
+        val fileLocks = Array(64) { Any() }
+    }
+    private val path = File(context.noBackupFilesDir, name)
+    private val file = AtomicFile(path)
+    private val fileLock = fileLocks[(path.hashCode() and Int.MAX_VALUE) % fileLocks.size]
 
     private fun key(create: Boolean): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -47,7 +55,7 @@ internal class BillingSessionFile(context: Context, name: String = "comfer-billi
         }
     }
     override fun read(): JSONObject? {
-        val bytes = try { file.readFully() } catch (_: java.io.FileNotFoundException) { return null }
+        val bytes = try { synchronized(fileLock) { file.readFully() } } catch (_: java.io.FileNotFoundException) { return null }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, key(false), GCMParameterSpec(128, bytes.copyOfRange(0, 12)))
         return JSONObject(String(cipher.doFinal(bytes, 12, bytes.size - 12), Charsets.UTF_8))
@@ -56,11 +64,13 @@ internal class BillingSessionFile(context: Context, name: String = "comfer-billi
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key(true))
         val bytes = cipher.iv + cipher.doFinal(value.toString().toByteArray(Charsets.UTF_8))
-        val output = file.startWrite()
-        try { output.write(bytes); file.finishWrite(output) }
-        catch (error: Exception) { file.failWrite(output); throw error }
+        synchronized(fileLock) {
+            val output = file.startWrite()
+            try { output.write(bytes); file.finishWrite(output) }
+            catch (error: Exception) { file.failWrite(output); throw error }
+        }
     }
-    override fun clear() = file.delete()
+    override fun clear() = synchronized(fileLock) { file.delete() }
 }
 
 internal fun billingHttps(url: String, body: JSONObject? = null, bearer: String? = null, headers: Map<String,String> = emptyMap()): JSONObject? {
@@ -80,13 +90,20 @@ internal fun billingHttps(url: String, body: JSONObject? = null, bearer: String?
         }
         val status = conn.responseCode
         val input = if (status in 200..299) conn.inputStream else conn.errorStream
+        val limit = when {
+            status in 200..299 && conn.url.path in setOf("/v1/sync/labels", "/v1/sync/layout") -> 512*1024
+            status !in 200..299 || body?.has("taskSchemaVersion")!=true -> 65536
+            conn.url.path=="/v1/sync/feed" -> 2*1024*1024
+            conn.url.path=="/v1/sync/bootstrap/page" -> 1024*1024
+            else -> 65536
+        }
         val text = input?.bufferedReader()?.use { reader ->
             val chunk=CharArray(2048)
             buildString {
                 while (true) {
                     val count=reader.read(chunk)
                     if (count == -1) break
-                    check(length + count <= 65536)
+                    check(length + count <= limit)
                     append(chunk,0,count)
                 }
             }
@@ -100,7 +117,8 @@ internal fun billingHttps(url: String, body: JSONObject? = null, bearer: String?
 internal class LauncherSessionState {
     var epoch = 0L
     var cached: LauncherAccessToken? = null
-    fun invalidateOwner() { epoch++; cached = null }
+    var verifiedEmail: String? = null
+    fun invalidateOwner() { epoch++; cached = null; verifiedEmail = null }
 }
 
 internal class LauncherAccessToken(val owner: String, val credential: String, val jwt: String,
@@ -111,21 +129,32 @@ internal class PlayBillingAccount(
     private val http: BillingHttp,
     private val now: () -> Instant = Instant::now,
     private val state: LauncherSessionState = LauncherSessionState(),
+    private val workspace: Context? = null,
 ) {
     companion object {
-        internal val serviceOrigin = if (BuildConfig.DEBUG || BuildConfig.COMFER_BETA_BILLING)
-            "https://comfer-beta.tojeevansingh.workers.dev" else "https://comfer.jeero.one"
+        private val qa = BuildConfig.BUILD_TYPE == "jeeroQa"
+        private val pilot = BuildConfig.JEERO_SIGNING_PROFILE == "pilot"
+        private val project = if (qa) "pq-pilot-b" else "comfer"
+        private val environment = if (qa) "staging" else "production"
+        private val root = BuildConfig.JEERO_AUTH_ORIGIN + "/v1/projects/$project/environments/$environment"
+        internal val serviceOrigin = when {
+            qa -> BuildConfig.JEERO_AUTH_ORIGIN.replace("probe.invalid", "comfer.invalid")
+                .replaceFirst("-auth.", "-comfer.")
+            BuildConfig.DEBUG || BuildConfig.COMFER_BETA_BILLING -> "https://comfer-beta.tojeevansingh.workers.dev"
+            else -> "https://comfer.jeero.one"
+        }
         private val processSession = LauncherSessionState()
         private val retryable = setOf("account/status", "enrollment/inspect", "enrollment/prepare",
-            "sync/feed", "sync/state", "sync/receipts", "objects/leases", "sync/operations", "devices/membership", "devices/directory")
+            "sync/feed", "sync/labels", "sync/layout", "sync/state", "sync/receipts", "objects/leases", "sync/operations", "devices/membership", "devices/directory", "devices/remove")
     }
-    constructor(context: Context, transport: BillingHttp = ::billingHttps) : this(BillingSessionFile(context), transport, state = processSession)
+    constructor(context: Context, transport: BillingHttp = ::billingHttps) : this(BillingSessionFile(context), transport, state = processSession, workspace = context.applicationContext)
 
-    private val auth = "https://auth.jeero.one/v1/projects/comfer/environments/production/native/auth/"
+    private val auth = "$root/native/auth/"
+    private val tokenUrl = if (pilot) "$root/pq-v2/token" else auth+"token"
     private val api = "$serviceOrigin/v1/"
 
     internal val origin get() = api.removeSuffix("/v1/")
-    internal val issuer get() = auth.replace("/native/auth/","/auth")
+    internal val issuer get() = "$root/auth"
 
     /** Select local work only. Every transfer still needs a Worker-verified device request. */
     internal fun localOwner(): Pair<String,Long>? = synchronized(state) {
@@ -138,20 +167,67 @@ internal class PlayBillingAccount(
         access(owner.first, owner.second)
     }
 
-    internal fun applyForVerifiedSession(owner:Pair<String,Long>, apply:() -> Unit) = synchronized(state) {
-        val token = state.cached ?: throw BillingSignInRequired()
-        if (owner != localOwner() || token.owner != owner.first || token.epoch != owner.second ||
-            !token.expires.isAfter(now())) throw BillingSignInRequired()
-        apply()
-    }
+    // Home callbacks resolve the active installation. Journal, Notes and Tasks
+    // already hold this monitor when they verify a delivery. Always enter
+    // installation before session so the two paths cannot wait on each other.
+    internal fun applyForVerifiedSession(owner: Pair<String, Long>, apply: () -> Unit) =
+        synchronized(InstallationLossWatch) {
+            synchronized(state) {
+                val token = state.cached ?: throw BillingSignInRequired()
+                if (owner != localOwner() || token.owner != owner.first || token.epoch != owner.second ||
+                    !token.expires.isAfter(now())) throw BillingSignInRequired()
+                apply()
+            }
+        }
 
     internal fun enrollmentRequest(path: String, body: JSONObject, expectedOwner: String? = null,
         proof: (String) -> Map<String,String> = { emptyMap() }): Pair<String,JSONObject> {
-        return authorized(path, body, expectedOwner, proof)
+        return authorized(path, body, expectedOwner) { token ->
+            val headers = proof(token)
+            if (path.startsWith("enrollment/")) headers + ("x-comfer-reset-version" to "1") else headers
+        }
     }
 
     private fun request(url: String, body: JSONObject? = null, bearer: String? = null,
                         headers: Map<String,String> = emptyMap()) = http(url, body, bearer, headers)
+
+    internal fun resetEmail(owner: Pair<String, Long>): String {
+        ensureVerifiedSession(owner)
+        return synchronized(state) {
+            check(localOwner() == owner)
+            requireNotNull(state.verifiedEmail)
+        }
+    }
+
+    // Use an isolated login for the one confirmation. Do not activate it,
+    // replace the current account, switch Home or persist its credential.
+    internal suspend fun confirmReset(owner: Pair<String,Long>, code: String, body: JSONObject,
+                                      guard: () -> Unit): JSONObject =
+        withEmailVerification(owner,code,guard) { fresh ->
+            fresh.enrollmentRequest("sync/reset/confirm",body,owner.first).second
+        }
+
+    internal suspend fun withEmailVerification(owner: Pair<String,Long>, code: String,
+        guard: () -> Unit, submit: (PlayBillingAccount) -> JSONObject): JSONObject {
+        val memory = object: BillingRecordStore {
+            private var value: JSONObject? = null
+            override fun read() = value
+            override fun write(value: JSONObject) { this.value = value }
+            override fun clear() { value = null }
+        }
+        val fresh = PlayBillingAccount(memory,http,now)
+        try {
+            fresh.signIn(resetEmail(owner),code)
+            val verified = requireNotNull(fresh.localOwner())
+            check(verified.first == owner.first)
+            fresh.ensureVerifiedSession(verified)
+            check(localOwner() == owner)
+            guard()
+            return submit(fresh)
+        } finally {
+            try { fresh.signOut() } catch (_: Exception) { memory.clear() }
+        }
+    }
 
     suspend fun send(email: String) = withContext(Dispatchers.IO) {
         request(auth+"email-otp/send-verification-otp", JSONObject().put("email",email).put("type","sign-in"))
@@ -163,9 +239,13 @@ internal class PlayBillingAccount(
             if (previous?.optBoolean("pendingSignOut") == true) finishSignOut(previous)
             val reply = requireNotNull(request(auth+"sign-in/email-otp", JSONObject().put("email",email).put("otp",code)))
             val user = reply.getJSONObject("user")
-            check(user.getBoolean("emailVerified"))
+            check(user.get("emailVerified") == true)
+            val owner = (user.get("id") as String).also { require(it.isNotBlank()) }
+            val credential = (reply.get("sessionCredential") as String).also { require(it.isNotBlank()) }
+            val next = JSONObject().put("owner",owner).put("credential",credential)
             state.invalidateOwner()
-            session.write(JSONObject().put("owner",user.getString("id")).put("credential",reply.getString("sessionCredential")))
+            workspace?.let { LauncherHomes.select(it, this@PlayBillingAccount, previous?.getString("owner"), next) }
+            session.write(next)
         }
     }
 
@@ -188,16 +268,39 @@ internal class PlayBillingAccount(
             session.clear()
             throw BillingSignInRequired()
         }
-        saveRotation(record, reply)
+        state.verifiedEmail = (user.opt("email") as? String)?.takeIf { it.isNotBlank() }
+        saveRotation(record, reply, expires)
         return expires
     }
 
-    private fun saveRotation(record: JSONObject, reply: JSONObject) {
+    // Local playback of a previously authenticated delivery only. Every network
+    // transfer continues to obtain a verified access token and a device signature.
+    internal fun canApplySavedDelivery(owner: Pair<String, Long>): Boolean = synchronized(state) {
+        val record = session.read() ?: return false
+        owner.second == state.epoch && owner.first == record.getString("owner") &&
+            !record.optBoolean("pendingSignOut") && record.optLong("verifiedSessionExpiresMillis", 0) > now().toEpochMilli()
+    }
+
+    internal fun applyForSavedDelivery(owner:Pair<String,Long>,apply:()->Unit) = synchronized(state) {
+        check(canApplySavedDelivery(owner))
+        apply()
+    }
+
+    private fun saveRotation(record: JSONObject, reply: JSONObject, sessionExpiry: Instant? = null) {
+        var changed = false
+        if (sessionExpiry != null && record.optLong("verifiedSessionExpiresMillis") != sessionExpiry.toEpochMilli()) {
+            record.put("verifiedSessionExpiresMillis", sessionExpiry.toEpochMilli())
+            changed = true
+        }
         if (!reply.isNull("sessionCredential")) {
             val rotated = reply.getString("sessionCredential")
             check(rotated.isNotBlank())
-            session.write(record.put("credential", rotated))
+            if (record.getString("credential") != rotated) {
+                record.put("credential", rotated)
+                changed = true
+            }
         }
+        if (changed) session.write(record)
     }
 
     private fun access(expectedOwner: String?, expectedEpoch: Long?): LauncherAccessToken = synchronized(state) {
@@ -216,7 +319,7 @@ internal class PlayBillingAccount(
         }
         state.cached = null
         val sessionExpiry = verifySession(record)
-        val issued = try { requireNotNull(request(auth+"token",bearer=record.getString("credential"))) }
+        val issued = try { requireNotNull(request(tokenUrl,bearer=record.getString("credential"))) }
         catch (failure: BillingResponse) {
             if (failure.status == 401) verifySession(record)
             throw failure
@@ -227,8 +330,17 @@ internal class PlayBillingAccount(
         check(parts.size == 3)
         val decoder = Base64.UrlSafe.withPadding(Base64.PaddingOption.ABSENT_OPTIONAL)
         val claims = JSONObject(String(decoder.decode(parts[1]), Charsets.UTF_8))
-        // Scheduling hint only. The Worker verifies the signature and active server session on every call.
+        // Reject a mismatched QA response before caching. Only the Worker can verify
+        // the signature and active server session. Never fall back to a different route.
         check(claims.getString("sub") == owner)
+        if (qa) {
+            check(jwt.length <= 8192 && parts.all { it.isNotEmpty() })
+            val header = JSONObject(String(decoder.decode(parts.first()), Charsets.UTF_8))
+            val audience = if (pilot) "jeero-pq-v2" else "jeero"
+            check(header.get("alg") == (if (pilot) "ML-DSA-65" else "EdDSA"))
+            check(claims.get("iss") == issuer && claims.get("sub") == owner)
+            check(claims.get("aud") == "$audience:$project:$environment")
+        }
         val expires = minOf(sessionExpiry, Instant.ofEpochSecond(claims.getLong("exp")))
         check(expires.isAfter(now()))
         LauncherAccessToken(owner, record.getString("credential"), jwt, expires, state.epoch).also { state.cached = it }
@@ -359,6 +471,7 @@ internal class PlayBillingAccount(
     }
     suspend fun subscribed(): Boolean = withContext(Dispatchers.IO) { worker("account/status",false).getBoolean("subscribed") }
     private fun finishSignOut(record: JSONObject) {
+        workspace?.let { LauncherHomes.select(it, this, record.getString("owner"), null) }
         try {
             val reply = request(auth+"sign-out",JSONObject(),record.getString("credential"))
             if (reply?.optBoolean("success") != true) throw BillingSignInRequired()
@@ -366,6 +479,21 @@ internal class PlayBillingAccount(
             if (failure.status != 401) throw BillingSignInRequired()
         } catch (_: java.io.IOException) { throw BillingSignInRequired() }
         session.clear()
+    }
+
+    // The grant has already been checked. A signed-out watch may target an
+    // archived owner, so compare the entire slot before touching the login.
+    internal fun recordLoss(context: Context, slot: String, digest: String, home:String,
+                            accountId:String, generation:String):Boolean = synchronized(state) {
+        val owner=session.read()?.getString("owner")
+        val matches=owner!=null && slot=="comfer.enrollment.v1."+EnrollmentCrypto.hex(
+            EnrollmentCrypto.tuple(origin,issuer,owner,accountId,generation))
+        val stop=UnassignedLoss.record(context,digest,home,lossSlot=slot,clearSession=matches)
+        if(stop && matches) {
+            state.invalidateOwner()
+            session.clear()
+        }
+        stop
     }
 
     suspend fun signOut() = withContext(Dispatchers.IO) {

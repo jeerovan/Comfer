@@ -17,6 +17,8 @@
     <string name="close">Хаах</string>
     <string name="applications">Апп-ууд</string>
     <string name="contacts">Харилцагчид</string>
+    <string name="contacts_empty">Харилцагч алга</string>
+    <string name="contacts_unavailable">Харилцагчдад хандах боломжгүй</string>
     <string name="search">Хайх</string>
 
     <string name="requires_contact_permission">
@@ -317,6 +319,7 @@
     <string name="show_hide_status_bar">Төлөвийн талбарыг харуулах/нуух</string>
     <string name="more_from_jeerovan">Jeerovan-ийн бусад аппууд</string>
     <string name="parcel_party_subtitle">Та тааварт дуртай юу?</string>
+    <string name="panic_rush_subtitle">Нэг дугуйн дээр тэнцвэрээ хадгалж чадах уу?</string>
     <string name="fife_subtitle">Шифрлэгдсэн үүлэн хадгалалт</string>
     <string name="scroll_speed">Гүйлгэх хурд</string>
     <string name="title_glass_effect">Шилэн эффект</string>

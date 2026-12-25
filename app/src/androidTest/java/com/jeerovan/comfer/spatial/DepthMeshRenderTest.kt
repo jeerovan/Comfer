@@ -15,20 +15,29 @@ class DepthMeshRenderTest {
         for (scene in 1..2) {
             val texture = context.assets.open("spatial/wallpaper-$scene.jpg").use { BitmapFactory.decodeStream(it)!! }
             val mesh = context.assets.open("spatial/wallpaper-$scene.depth").bufferedReader().use { DepthMesh.parse(it.readText()) }
-            val output = Bitmap.createBitmap(380, 822, Bitmap.Config.ARGB_8888)
             try {
-                for (x in listOf(-1f, 1f)) for (y in listOf(-1f, 1f)) {
-                    output.eraseColor(Color.TRANSPARENT)
-                    Canvas(output).drawBitmapMesh(texture, mesh.columns, mesh.rows,
-                        mesh.project(380f, 822f, texture.width, texture.height, x, y, x*0.08f, y*0.08f), 0, null, 0, Paint(Paint.FILTER_BITMAP_FLAG))
-                    for (edgeX in listOf(0, 379)) for (edgeY in 0 until 822) {
-                        assertEquals(255, Color.alpha(output.getPixel(edgeX, edgeY)))
-                    }
-                    for (edgeY in listOf(0, 821)) for (edgeX in 0 until 380) {
-                        assertEquals(255, Color.alpha(output.getPixel(edgeX, edgeY)))
-                    }
+                for ((w, h) in listOf(380 to 822, 822 to 380, 400 to 400)) {
+                    val output = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                    val canvas = Canvas(output)
+                    try {
+                        for (x in listOf(-1f, 1f)) for (y in listOf(-1f, 1f)) {
+                            for (orbit in listOf(null, x * 0.08f to y * 0.08f)) {
+                                output.eraseColor(Color.TRANSPARENT)
+                                val points = mesh.project(w.toFloat(), h.toFloat(),
+                                    texture.width, texture.height, x, y, orbit)
+                                canvas.drawBitmapMesh(texture, mesh.columns, mesh.rows,
+                                    points, 0, null, 0, Paint(Paint.FILTER_BITMAP_FLAG))
+                                for (edgeX in listOf(0, w - 1)) for (edgeY in 0 until h) {
+                                    assertEquals(255, Color.alpha(output.getPixel(edgeX, edgeY)))
+                                }
+                                for (edgeY in listOf(0, h - 1)) for (edgeX in 0 until w) {
+                                    assertEquals(255, Color.alpha(output.getPixel(edgeX, edgeY)))
+                                }
+                            }
+                        }
+                    } finally { output.recycle() }
                 }
-            } finally { texture.recycle(); output.recycle() }
+            } finally { texture.recycle() }
         }
     }
 }

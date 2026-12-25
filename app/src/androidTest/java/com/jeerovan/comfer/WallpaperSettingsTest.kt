@@ -15,7 +15,9 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import com.jeerovan.comfer.spatial.LOCAL_SPATIAL
+import com.jeerovan.comfer.spatial.localWallpaperChoices
 import com.jeerovan.comfer.spatial.spatialPreferences
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Rule
@@ -31,15 +33,32 @@ class WallpaperSettingsTest {
         PreferenceManager.BATTERY_SAVER_MODE, PreferenceManager.WALLPAPER_DIRECTORY,
         PreferenceManager.KEY_WALLPAPER_MOTION, PreferenceManager.WALLPAPER_FREQUENCY, "howto_guide_shown_key")
 
-    @Test fun freshDefaultsAreOffAndExplicitChoicesArePreserved() = withPreferences {
+    @Test fun freshWallpapersMotionAnd3DStartOnAndRespectSavedChoices() = withPreferences {
         PreferenceManager.clear(context, PreferenceManager.AUTO_WALLPAPER)
+        PreferenceManager.clear(context, PreferenceManager.KEY_WALLPAPER_MOTION)
         PreferenceManager.clear(context, PreferenceManager.MONOCHROME)
-        assertFalse("Fresh installations must not enable automatic wallpapers", PreferenceManager.getAutoWallpapers(context))
-        assertFalse("Fresh installations must not enable Monochrome", PreferenceManager.getMonochrome(context))
-        for (enabled in listOf(true, false)) {
+        val prefs = spatialPreferences(context)
+        check(prefs.edit().remove(LOCAL_SPATIAL).commit())
+        fun spatial() = runBlocking { localWallpaperChoices(context).first().spatial }
+
+        assertTrue(PreferenceManager.getAutoWallpapers(context))
+        assertTrue(PreferenceManager.getWallpaperMotion(context))
+        assertTrue(spatial())
+        assertFalse(PreferenceManager.getMonochrome(context))
+        PreferenceManager.setBatterySaver(context, true)
+        assertFalse(PreferenceManager.getAutoWallpapers(context))
+        PreferenceManager.setBatterySaver(context, false)
+        assertTrue(PreferenceManager.getAutoWallpapers(context))
+        PreferenceManager.setMonochrome(context, true)
+        assertFalse(PreferenceManager.getAutoWallpapers(context))
+        PreferenceManager.setMonochrome(context, false)
+        for (enabled in listOf(false, true)) {
             PreferenceManager.setAutoWallpapers(context, enabled)
-            assertEquals("An explicit automatic-wallpaper choice must survive the new default", enabled,
-                PreferenceManager.getAutoWallpapers(context))
+            PreferenceManager.setWallpaperMotion(context, enabled)
+            check(prefs.edit().putBoolean(LOCAL_SPATIAL, enabled).commit())
+            assertEquals(enabled, PreferenceManager.getAutoWallpapers(context))
+            assertEquals(enabled, PreferenceManager.getWallpaperMotion(context))
+            assertEquals(enabled, spatial())
         }
     }
 
@@ -200,14 +219,15 @@ class WallpaperSettingsTest {
         runBlocking { StartupCoordinator.awaitReady() }
         val previous = keys.associateWith { PreferenceManager.getString(context, it, null) }
         val prefs = spatialPreferences(context)
-        val spatial = prefs.getBoolean(LOCAL_SPATIAL, false)
+        val spatial = prefs.all[LOCAL_SPATIAL] as? Boolean
         PreferenceManager.setBatterySaver(context, false)
         PreferenceManager.setWallpaperDirectory(context, null)
         // Keep an unrelated infinite first-run guide pulse out of wallpaper layout checks.
         PreferenceManager.setBoolean(context, "howto_guide_shown_key", true)
         try { block() } finally {
             previous.forEach { (key, value) -> PreferenceManager.setString(context, key, value) }
-            prefs.edit().putBoolean(LOCAL_SPATIAL, spatial).commit()
+            if (spatial == null) prefs.edit().remove(LOCAL_SPATIAL).commit()
+            else prefs.edit().putBoolean(LOCAL_SPATIAL, spatial).commit()
         }
     }
 

@@ -461,4 +461,6 @@
     <string name="tasks_reorder_hint">Segure uma tarefa e arraste-a para reordená-la.</string>
     <string name="tasks_list_hint">Toque no nome da lista de tarefas para renomear ou excluir a lista.</string>
     <string name="module_purple">Roxo</string>
+    <string name="tasks_open_failed">Não foi possível abrir as tarefas. Desbloqueie o telefone e verifique o espaço livre. Suas tarefas salvas não foram redefinidas.</string>
+    <string name="tasks_component_unavailable">Um componente necessário para as tarefas está indisponível. Verifique se há uma atualização do Comfer no Google Play. Não apague os dados do aplicativo.</string>
 </resources>

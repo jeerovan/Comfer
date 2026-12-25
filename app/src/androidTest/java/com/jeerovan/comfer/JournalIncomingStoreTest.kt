@@ -79,6 +79,30 @@ class JournalIncomingStoreTest {
         assertEquals(3L,rows.links(id).single().cloudRevision)
     }
 
+    @Test fun firstMergeStagesOnlyConfirmedUnassignedEntriesAndResumesOnce() = withStore { store ->
+        val rows = store.db.rawDao()
+        val original = JournalEntry(id = id, text = "Saved before sign-in", updatedAt = 500L)
+        store.dao.insert(original)
+        val foreign = original.copy(id = UUID.randomUUID().toString())
+        store.dao.insert(foreign)
+        rows.rememberCreation(JournalCreationScope(foreign.id, "other-owner"))
+        val draft = store.saveDraft(store.beginEdit(original).copy(text = "Still editing"))
+        store.stageUnassigned(scope) {}
+        assertTrue(rows.capturedMerges(scope).isEmpty())
+        store.discardDraft(draft.key)
+        repeat(2) { store.stageUnassigned(scope) {} }
+        val capture = rows.capturedMerges(scope).single()
+        assertEquals(original.id, capture.copyId)
+        assertEquals(JournalCloudRevision(original, null), store.frozenMerge(capture))
+        assertEquals("other-owner", rows.creationOwner(foreign.id))
+        // Another independent head arrived between bootstrap and publication.
+        store.db.withTransaction { store.receivePut(scope, 1, document("Cloud", 1000)) { null } }
+        val remapped = rows.capturedMerges(scope).single()
+        assertNotEquals(id, remapped.copyId)
+        assertEquals(original.copy(id = remapped.copyId), store.frozenMerge(remapped).entry)
+        assertEquals("Cloud", store.dao.entry(id)?.text)
+    }
+
     @Test fun historicalCollisionKeepsBothOnReplay() = withStore { store ->
         val original = JournalEntry(id = id, text = "Independent", updatedAt = 500L)
         store.dao.insert(original)
@@ -90,6 +114,42 @@ class JournalIncomingStoreTest {
         assertEquals(original.copy(id = copyId), store.dao.entry(copyId))
         assertNull(store.db.rawDao().localChange(copyId))
         assertEquals(1L, store.db.rawDao().links(id).single().cloudRevision)
+    }
+
+    @Test fun acknowledgedCollisionKeepsTheNewerLocalEditAtThePublishedCopyId() = withStore { store ->
+        val child = UUID.randomUUID().toString()
+        val row = JournalEntry(id = id, text = "Edited after upload", revision = 3)
+        val change = JournalLocalChange(id, row.revision, mutation, 3000)
+        val rows = store.db.rawDao()
+        store.dao.insert(row)
+        rows.recordChange(change)
+        rows.rememberCreation(JournalCreationScope(id, scope))
+        store.db.withTransaction {
+            store.materializeCollision(scope, id, child, baseline = 2, accepted = true)
+            store.receivePut(scope, 1, document("Independent", 1000)) { null }
+        }
+        assertEquals("Independent", store.dao.entry(id)?.text)
+        assertEquals(row.copy(id = child), store.dao.entry(child))
+        assertEquals(change.copy(entryId = child), rows.localChange(child))
+        assertEquals(JournalSyncLink(scope, child, 1, 2), rows.changedLinked(scope).single())
+        assertTrue(rows.capturedMerges(scope).isEmpty())
+    }
+
+    @Test fun receiptOrderedBeforeParentDoesNotCreateAnotherHistoricalCopy() = withStore { store ->
+        val child = UUID.randomUUID().toString()
+        val row = JournalEntry(id = id, text = "Earlier local entry", revision = 2)
+        store.dao.insert(row)
+        val rows = store.db.rawDao()
+        rows.rememberCreation(JournalCreationScope(id, scope))
+        store.db.withTransaction {
+            store.materializeCollision(scope, id, child, row.revision, accepted = true)
+            store.receivePut(scope, 1, document(row.text, 1000).put("id", child)) { null }
+            store.materializeCollision(scope, id, child, row.revision, accepted = true)
+            store.receivePut(scope, 1, document("Independent", 2000)) { null }
+        }
+        assertEquals(row.copy(id = child), store.dao.entry(child))
+        assertEquals(setOf(id, child), rows.exportEntries().map { it.id }.toSet())
+        assertTrue(rows.changedLinked(scope).isEmpty())
     }
 
     @Test fun independentLocalEntryIsPreservedWhenTheRemoteIdentityCollides() = withStore { store ->

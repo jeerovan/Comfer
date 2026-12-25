@@ -103,6 +103,7 @@ import androidx.lifecycle.lifecycleScope
 import coil.request.ImageRequest
 import com.jeerovan.comfer.ui.theme.ComferTheme
 import com.jeerovan.comfer.utils.CommonUtil.isDefaultLauncher
+import com.jeerovan.comfer.utils.CommonUtil.openAppListing
 import com.jeerovan.comfer.utils.CommonUtil.openUrl
 import kotlin.math.PI
 import kotlin.math.absoluteValue
@@ -115,6 +116,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import android.text.TextUtils
 import android.view.SoundEffectConstants
+import android.view.View
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -132,6 +134,7 @@ import androidx.compose.ui.text.style.TextAlign
 import coil.compose.AsyncImage
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.graphics.Shape
 import com.jeerovan.comfer.utils.CommonUtil.getShapeFromShape
 import android.net.Uri
@@ -142,7 +145,10 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.runtime.mutableStateListOf
@@ -151,7 +157,14 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.jeerovan.comfer.notifications.HomeSetupSheet
+import com.jeerovan.comfer.notifications.NotificationAccessOnboarding
+import com.jeerovan.comfer.notifications.NotificationInboxActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -174,7 +187,6 @@ import android.os.Build
 import android.os.SystemClock
 import android.os.Trace
 import android.provider.AlarmClock
-import android.service.notification.StatusBarNotification
 import android.util.Log
 import android.view.WindowManager
 import android.widget.ImageView
@@ -243,6 +255,7 @@ import com.jeerovan.comfer.utils.KeyboardLocale
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.resolveAsTypeface
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.withResumed
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -342,18 +355,20 @@ fun SwipeHelper(
             outsideTarget = !remainVisibleInsideTarget,
         )
 
-        val currentOffset = Offset(
-            x = startOffset.x + (endOffset.x - startOffset.x) * progress,
-            y = startOffset.y + (endOffset.y - startOffset.y) * progress
-        )
-
-        val alpha = if (remainVisibleInsideTarget) 1f else 1f - progress/2
-
+        // Only placement and opacity change on each tick. Keep the same RTL-aware offset.
         Box(
             modifier = Modifier
-                .offset { IntOffset(currentOffset.x.roundToInt(), currentOffset.y.roundToInt()) }
+                .offset {
+                    val fraction = progress
+                    IntOffset(
+                        (startOffset.x + (endOffset.x - startOffset.x) * fraction).roundToInt(),
+                        (startOffset.y + (endOffset.y - startOffset.y) * fraction).roundToInt(),
+                    )
+                }
                 .size(handSize)
-                .graphicsLayer(alpha = alpha)
+                .graphicsLayer {
+                    alpha = if (remainVisibleInsideTarget) 1f else 1f - progress / 2f
+                }
                 .background(Color.Black, CircleShape)
                 .then(handModifier),
             contentAlignment = Alignment.Center
@@ -398,7 +413,10 @@ fun DoubleTapHint(modifier: Modifier = Modifier) {
             contentDescription = null,
             modifier = Modifier
                 .size(40.dp)
-                .scale(scale),
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                },
             tint = Color.White
         )
     }
@@ -432,7 +450,10 @@ fun SingleTapHint(modifier: Modifier = Modifier) {
             contentDescription = null,
             modifier = Modifier
                 .size(40.dp)
-                .scale(scale),
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                },
             tint = Color.White
         )
     }
@@ -495,7 +516,9 @@ data class PersistableBoundWidget(
     val gridX: Int,
     val gridY: Int,
     val spanX: Int,
-    val spanY: Int
+    val spanY: Int,
+    val portableId: String? = null,
+    val pending: Boolean = false,
 )
 
 data class BoundWidget(
@@ -504,7 +527,10 @@ data class BoundWidget(
     var gridX: Int,
     var gridY: Int,
     var spanX: Int,
-    var spanY: Int
+    var spanY: Int,
+    val original: PersistableBoundWidget? = null,
+    val projected: PersistableBoundWidget? = null,
+    val setupLabel: String? = null,
 )
 
 data class WidgetProviderGroup(
@@ -548,6 +574,43 @@ class MainActivity : AppCompatActivity() {
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         windowInsetsController.hide(WindowInsetsCompat.Type.systemBars())
         windowInsetsController.hide(WindowInsetsCompat.Type.navigationBars())
+
+        lifecycleScope.launch {
+            var checkedBindings = false
+            // Home may remain visible without a module Activity or a new
+            // connectivity callback. Share the existing conflated collectors.
+            val homeRefresh = HomeLayoutRefresh {
+                if (BuildConfig.DEBUG) Log.d("HomeSync", "Visible Home refresh")
+                (application as ComferApp).requestWorkspaceSync(
+                    includePlacement = BuildConfig.COMFER_LAYOUT_SYNC
+                )
+            }
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                StartupCoordinator.awaitReady()
+                // Cancel the timer on pause. The application owns any in-flight exchange.
+                launch { homeRefresh.whileResumed() }
+                if (!checkedBindings) launch {
+                    try {
+                        checkedBindings = WidgetRestoreActivity.reclaimInterruptedBindings(application as ComferApp)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        Log.w("WidgetRestore", "Interrupted widget cleanup deferred", error)
+                    }
+                }
+                LauncherLayoutActivation.changes.collect {
+                    val key = LauncherLayoutActivation.PENDING_LOCALE
+                    val tags = PreferenceManager.getString(applicationContext, key, null) ?: return@collect
+                    settingsViewModel.refreshRestoredHome()
+                    mainViewModel.refreshRestoredHome()
+                    if (PreferenceManager.getString(applicationContext, key, null) == tags) {
+                        androidx.appcompat.app.AppCompatDelegate.setApplicationLocales(
+                            androidx.core.os.LocaleListCompat.forLanguageTags(tags))
+                        PreferenceManager.clear(applicationContext, key)
+                    }
+                }
+            }
+        }
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -626,63 +689,32 @@ fun WidgetHostScreen(
     var inventory by remember { mutableStateOf<WidgetProviderInventory?>(null) }
     var pickerGroups by remember(inventory) { mutableStateOf<List<WidgetProviderGroup>?>(null) }
     val isDarkTheme = isSystemInDarkTheme()
-    val isFirstOnResume = remember { mutableStateOf(true) }
-
-    /**
-     * Fetches the latest widget providers and syncs the app's state. It cleans up
-     * any bound widgets whose provider is no longer available (e.g., app uninstalled).
-     */
-    fun syncAndRefreshProviders(): Job = coroutineScope.launch {
-        // A failed query is not an uninstall. Keep both saved and visible widgets,
-        // and let the next normal resume retry (including a failed cold start).
+    val activation by LauncherLayoutActivation.changes.collectAsState()
+    var loadedGeneration by remember { mutableStateOf(-1L) }
+    fun syncAndRefreshProviders(rows: Int): Job = coroutineScope.launch {
+        StartupCoordinator.awaitReady()
+        // A failed query is not an uninstall. Retry on the next normal resume.
         val snapshot = providerInventoryLoader(context) ?: return@launch
-
-        if (isFirstOnResume.value) {
-            val loadedWidgets = withContext(Dispatchers.IO) {
-                loadWidgets(context, widgetPrefsTitle, snapshot.providers)
+        if (loadedGeneration != activation || boundWidgets.any { it.original != null }) {
+            val loaded = withContext(Dispatchers.IO) {
+                loadWidgets(context, widgetPrefsTitle, snapshot.providers, gridColumns, rows)
             }
             boundWidgets.clear()
-            boundWidgets.addAll(loadedWidgets)
+            boundWidgets.addAll(loaded)
+            loadedGeneration = activation
         } else {
-            // Create a set of all currently available provider ComponentNames for fast lookups.
-            val availableProviderNames = snapshot.providers.map { it.provider }.toSet()
-
-            // Identify bound widgets whose providers are no longer in the available list.
-            val widgetsToRemove = boundWidgets.filter { widget ->
-                widget.providerInfo.provider !in availableProviderNames
-            }
-
-            // If there are orphaned widgets, remove them.
-            if (widgetsToRemove.isNotEmpty()) {
-                widgetsToRemove.forEach { widget ->
-                    // Disposal must not put an orphaned widget's view back into the cache.
-                    WidgetHostViewCache.remove(appWidgetHost, widget.widgetId)
-                    appWidgetHost.deleteAppWidgetId(widget.widgetId)
+            val available = snapshot.providers.mapTo(mutableSetOf()) { it.provider }
+            val removed = boundWidgets.filter { it.providerInfo.provider !in available }
+            if (removed.isNotEmpty()) {
+                removed.forEach {
+                    WidgetHostViewCache.remove(appWidgetHost, it.widgetId)
+                    appWidgetHost.deleteAppWidgetId(it.widgetId)
                 }
-                boundWidgets.removeAll(widgetsToRemove)
-                // Persist the cleaned list.
+                boundWidgets.removeAll(removed.toSet())
                 saveWidgets(context, widgetPrefsTitle, boundWidgets)
             }
         }
-
         inventory = snapshot
-        isFirstOnResume.value = false
-    }
-    // Hook into the onResume lifecycle event.
-    DisposableEffect(lifecycleOwner) {
-        var syncJob: Job? = null
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                syncJob?.cancel()
-                syncJob = syncAndRefreshProviders()
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-            syncJob?.cancel()
-        }
     }
     fun refreshWidgets(){
         val providerClasses = boundWidgets
@@ -767,6 +799,32 @@ fun WidgetHostScreen(
         val cellHeightPx = if (totalGridRows > 0) totalAvailableHeight / totalGridRows else 0f
 
         val currentGridRows by rememberUpdatedState(totalGridRows)
+        DisposableEffect(context, lifecycleOwner, activation, totalGridRows, gridColumns, widgetPrefsTitle) {
+            var job: Job? = null
+            var listener: Job? = null
+            fun refresh() {
+                if (totalGridRows <= 0 || !lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+                job?.cancel()
+                job = syncAndRefreshProviders(totalGridRows)
+            }
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME && totalGridRows > 0) {
+                    if (listener?.isActive == true) {
+                        refresh()
+                    } else {
+                        listener = coroutineScope.launch {
+                            widgetPackageUpdates(context).collect { refresh() }
+                        }
+                    }
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose {
+                lifecycleOwner.lifecycle.removeObserver(observer)
+                listener?.cancel()
+                job?.cancel()
+            }
+        }
 
         fun createWidgetView(provider: AppWidgetProviderInfo,widgetId:Int){
             val position = findNextAvailableCell(boundWidgets, gridColumns,totalGridRows)
@@ -887,6 +945,7 @@ fun WidgetHostScreen(
         if (currentGridRows > 0) {
             WidgetGrid(
                 boundWidgets = boundWidgets,
+                slot = widgetPrefsTitle,
                 appWidgetHost = appWidgetHost,
                 gapWidth,
                 gridColumns,
@@ -964,6 +1023,7 @@ fun WidgetHostScreen(
 @Composable
 fun WidgetGrid(
     boundWidgets: List<BoundWidget>,
+    slot: String,
     appWidgetHost: AppWidgetHost,
     gapWidth: Dp,
     gridColumns: Int,
@@ -979,14 +1039,17 @@ fun WidgetGrid(
     var beingRearranged by remember { mutableStateOf(false) }
     val gapWidthPx = with(LocalDensity.current) { gapWidth.toPx() }
 
-    Box(modifier = Modifier
-        .fillMaxSize()
-        .padding(horizontal = gapWidth)
-        //.border(width = 1.dp,Color.Red)
-    ) {
+    val heightRows = boundWidgets.maxOfOrNull { it.gridY + it.spanY } ?: 0
+    val page = if (heightRows > totalGridRows && boundWidgets.any { it.original != null }) {
+        val h = with(LocalDensity.current) { (heightRows * (cellHeightPx + gapWidthPx) + gapWidthPx).toDp() }
+        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).height(h)
+    } else Modifier.fillMaxSize()
+    Box(modifier = page.padding(horizontal = gapWidth)) {
         boundWidgets.forEach { widget ->
-            key(widget.widgetId) {
-                WidgetInstance(
+            key(widget.original?.portableId, widget.widgetId) {
+                if (widget.widgetId < 0 && widget.original != null) {
+                    PendingHomeWidget(widget, slot, cellWidthPx, cellHeightPx, gapWidthPx)
+                } else WidgetInstance(
                     widget = widget,
                     allWidgets = boundWidgets,
                     appWidgetHost = appWidgetHost,
@@ -1057,7 +1120,7 @@ fun WidgetAddButton(
             .pointerInput(Unit) {
                 detectTapGestures(
                     onTap = {
-                        view.playSoundEffect(SoundEffectConstants.CLICK)
+                        view.playLauncherClick()
                         onAddClick()
                     }
                 )
@@ -1142,8 +1205,8 @@ private fun WidgetInstance(
     //  - run the options Binder call on IO
     //  - yield to the next frame so the first frame (window focus) is never
     //    delayed by RemoteViews inflation
-    //  - serialize createView across widgets so only one inflates at a time;
-    //    waiting coroutines suspend off-Main instead of piling onto the queue
+    //  - serialize host creation. On API 26+ the framework can prepare RemoteViews
+    //    asynchronously, so the slow-provider guard measures only synchronous work.
     LaunchedEffect(widget.widgetId, retryGeneration) {
         if (isKnownUnsafeProvider) {
             WidgetHostViewCache.remove(appWidgetHost, widget.widgetId)
@@ -1218,7 +1281,7 @@ private fun WidgetInstance(
                     val startedAt = SystemClock.elapsedRealtime()
                     Trace.beginSection("widgetInflate:${providerName.take(80)}")
                     val view = try {
-                        // This inflates RemoteViews and MUST remain on Main.
+                        // Host registration and view mutations must remain on Main.
                         appWidgetHost.createView(
                             themedContext,
                             widget.widgetId,
@@ -1576,7 +1639,7 @@ private fun WidgetInstance(
             ) {
                 SmallFloatingActionButton(
                     onClick = {
-                        view.playSoundEffect(SoundEffectConstants.CLICK)
+                        view.playLauncherClick()
                         onRemove(widget)
                     },
                     modifier = Modifier.align(Alignment.TopEnd),
@@ -1658,7 +1721,7 @@ fun WidgetPickerFullScreen(
                                     WidgetPreviewItem(
                                         provider = provider,
                                         onSelected = {
-                                            view.playSoundEffect(SoundEffectConstants.CLICK)
+                                            view.playLauncherClick()
                                             onWidgetSelected(provider)
                                         }
                                     )
@@ -1673,7 +1736,7 @@ fun WidgetPickerFullScreen(
         Box(modifier = Modifier.fillMaxSize()) { // Use a Box to control alignment
             SmallFloatingActionButton(
                 onClick = {
-                    view.playSoundEffect(SoundEffectConstants.CLICK)
+                    view.playLauncherClick()
                     onDismiss()
                 },
                 shape = CircleShape,
@@ -1769,24 +1832,32 @@ internal suspend fun getWidgetProviderInventory(context: Context): WidgetProvide
 private suspend fun loadWidgets(
     context: Context,
     slot: String,
-    installedProviders: List<AppWidgetProviderInfo>
+    installedProviders: List<AppWidgetProviderInfo>, columns: Int, rows: Int,
 ): List<BoundWidget> {
     val entity = ComferRepository.getWidgetPlacement(context, slot)
         ?: return emptyList()
     try {
         val persistableList = Json.decodeFromString<List<PersistableBoundWidget>>(entity.widgetsJson)
 
-        val result: List<BoundWidget> = persistableList.mapNotNull<PersistableBoundWidget, BoundWidget> { persist ->
-            val provider = installedProviders.find {
-                it.provider == ComponentName(persist.providerPackage, persist.providerClass)
-            }
-            if (provider != null) {
-                BoundWidget(persist.widgetId, provider, persist.gridX, persist.gridY, persist.spanX, persist.spanY)
-            } else {
-                null // Provider not found, maybe app was uninstalled
-            }
+        val projected = fitRestoredWidgets(persistableList, columns, rows)
+        val manager = AppWidgetManager.getInstance(context)
+        return projected.mapIndexedNotNull { index, persist ->
+            val component = ComponentName(persist.providerPackage, persist.providerClass)
+            val provider = installedProviders.firstOrNull { it.provider == component }
+            val original = persistableList[index].takeIf { it.portableId != null }
+            if (provider == null && original == null) return@mapIndexedNotNull null
+            val pending = original != null && (persist.pending || provider == null || persist.widgetId <= 0 ||
+                manager.getAppWidgetInfo(persist.widgetId)?.provider != component)
+            val label = if (pending && provider != null) {
+                runCatching { provider.loadLabel(context.packageManager)?.toString() }.getOrNull()
+                    ?.takeIf { it.isNotBlank() } ?: persist.providerPackage
+            } else null
+            // Negative keys only identify placeholder cells for Compose and collision detection.
+            BoundWidget(if (pending) -1 - index else persist.widgetId,
+                provider ?: AppWidgetProviderInfo().apply { this.provider = component },
+                persist.gridX, persist.gridY, persist.spanX, persist.spanY,
+                original, persist.takeIf { original != null }, label)
         }
-        return result
     } catch (e: Exception) {
         Log.e("LoadWidgets", "Error loading widgets", e)
         return emptyList()
@@ -1799,18 +1870,22 @@ private suspend fun saveWidgets(
     widgets: List<BoundWidget>
 ) {
     val persistableList = widgets.map {
-        PersistableBoundWidget(
-            it.widgetId,
-            it.providerInfo.provider.packageName,
-            it.providerInfo.provider.className,
-            it.gridX,
-            it.gridY,
-            it.spanX,
-            it.spanY
-        )
+        val projected = it.projected
+        val original = it.original
+        if (projected != null && original != null) {
+            // Moving a neighbour never writes this screen's geometry back over the desired one.
+            original.copy(
+                gridX = if (it.gridX == projected.gridX) original.gridX else it.gridX,
+                gridY = if (it.gridY == projected.gridY) original.gridY else it.gridY,
+                spanX = if (it.spanX == projected.spanX) original.spanX else it.spanX,
+                spanY = if (it.spanY == projected.spanY) original.spanY else it.spanY,
+            )
+        } else PersistableBoundWidget(it.widgetId, it.providerInfo.provider.packageName,
+            it.providerInfo.provider.className, it.gridX, it.gridY, it.spanX, it.spanY)
     }
     val jsonString = Json.encodeToString(persistableList)
     ComferRepository.saveWidgetPlacement(context, slot, jsonString)
+    (context.applicationContext as? ComferApp)?.requestHomeEditSync()
 }
 
 
@@ -1906,7 +1981,7 @@ internal fun BatteryStatusContent(
 ) {
     val customColor = !settings.autoWallpapers && !settings.monochrome
     val baseColor = if(customColor) settings.batteryColor.copy(alpha = settings.batteryAlpha/100f) else foregroundColor
-    val themeColor = widgetGlassColor(settings, baseColor, glassBackground)
+    val themeColor = rememberWidgetInk(settings, baseColor, glassBackground)
     val shadowColor = widgetShadowColor(themeColor).toArgb()
     val borderColor = if(showBorder) themeColor else Color.Transparent
     val showBatteryIcon = settings.showBatteryIcon
@@ -1918,17 +1993,15 @@ internal fun BatteryStatusContent(
     val isCharging = batteryState.isCharging
     val isLow = batteryLevel in 0..9
     val warningColor = Color.Red.copy(alpha = themeColor.alpha)
-    val batteryLevelColor = if (isLow) warningColor else themeColor
     val glass = settings.widgetGlassEffect
-    val bodyBrush = remember(themeColor, glass) {
-        if (glass) Brush.verticalGradient(*widgetGlassStops(themeColor)) else SolidColor(themeColor)
-    }
-    val levelBrush = remember(batteryLevelColor, glass) {
-        if (glass) Brush.verticalGradient(*widgetGlassStops(batteryLevelColor)) else SolidColor(batteryLevelColor)
+    val backdrop = settings.glassTextBackground
+    val bodyBrush = remember(themeColor, glass, backdrop) {
+        if (glass) Brush.verticalGradient(*GlassTextColors(themeColor, backdrop, WidgetGlassFinish.Detail).fill) else SolidColor(themeColor)
     }
     val warningBrush = remember(warningColor, glass) {
         if (glass) Brush.verticalGradient(*widgetGlassStops(warningColor)) else SolidColor(warningColor)
     }
+    val levelBrush = if (isLow) warningBrush else bodyBrush
 
     // Calculate icon size based on font size
     val iconHeight = with(LocalDensity.current) { fontSize.toDp() * 0.6f}
@@ -2003,7 +2076,9 @@ internal fun BatteryStatusContent(
                 fontFamily = fontFamily,
                 fontWeight = fontWeight,
                 shadowColor = shadowColor,
-                glass = glass
+                glass = glass,
+                glassFinish = WidgetGlassFinish.Detail,
+                glassBackground = settings.glassTextBackground
             )
         }
     }
@@ -2077,8 +2152,8 @@ internal fun LauncherTwoPaneLayout(
 @Composable
 fun QuickListOverlay(apps: List<AppInfo>,
                      folders: Map<String,List<AppInfo>>,
-                     appWidgetManager: AppWidgetManager,
-                     mainWidgetHost: AppWidgetHost,
+                     appWidgetManager: () -> AppWidgetManager,
+                     mainWidgetHost: () -> AppWidgetHost,
                      notificationPackages: List<String>,
                      settingsModel: SettingsViewModel,
                      batteryState: State<BatteryState>,
@@ -2086,7 +2161,8 @@ fun QuickListOverlay(apps: List<AppInfo>,
                      onSwipeRight: () -> Unit,
                      onSwipeLeft: () -> Unit,
                      onShowSearch:() -> Unit,
-                     onDoubleTap:() -> Unit,
+                     onDoubleTap: suspend () -> Unit,
+                     wallpaperReady: Boolean = true,
                      isHomeVisible: () -> Boolean = { true }) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
@@ -2107,6 +2183,8 @@ fun QuickListOverlay(apps: List<AppInfo>,
     var widgetClockLongPressShown by remember { mutableStateOf(true) }
     var inboxGestureShown by remember { mutableStateOf(true) }
     val inboxGestureKey = HomeGuideStep.INBOX.preferenceKey
+    var offerNotificationAccess by rememberSaveable { mutableStateOf(false) }
+    var offerWeather by rememberSaveable { mutableStateOf(false) }
     var feedbackShown by remember { mutableStateOf(true)}
     var guidePreferencesLoaded by remember { mutableStateOf(false) }
     val settings by settingsModel.uiState.collectAsState()
@@ -2145,6 +2223,9 @@ fun QuickListOverlay(apps: List<AppInfo>,
             widgetClockTapShown = settingsModel.isStepGuideShown(context,widgetClockTapKey)
             widgetClockLongPressShown = settingsModel.isStepGuideShown(context,widgetClockLongPressKey)
             inboxGestureShown = settingsModel.isStepGuideShown(context, inboxGestureKey)
+            if (inboxGestureShown && PreferenceManager.getBoolean(context, PreferenceManager.PENDING_WEATHER_OFFER, false)) {
+                offerWeather = true
+            }
             feedbackShown = PreferenceManager.getFeedbackDialogShown(context)
             guidePreferencesLoaded = true
         }
@@ -2167,20 +2248,8 @@ fun QuickListOverlay(apps: List<AppInfo>,
         PreferenceManager.setFeedbackDialogShown(context)
     }
     fun onFeedbackRateIt(){
-        val packageName = context.packageName
-        feedbackShown = true
-        PreferenceManager.setFeedbackDialogShown(context)
-        try {
-            // Try to open the Play Store app directly
-            val playStoreIntent = Intent(Intent.ACTION_VIEW,
-                "market://details?id=$packageName".toUri())
-            context.startActivity(playStoreIntent)
-        } catch (_: Exception) {
-            // If Play Store is not installed, open in a web browser
-            val webIntent = Intent(Intent.ACTION_VIEW,
-                "https://play.google.com/store/apps/details?id=$packageName".toUri())
-            context.startActivity(webIntent)
-        }
+        onFeedbackDismiss()
+        openAppListing(context)
     }
     if (guidePreferencesLoaded && !feedbackShown && isDefault == true)
         FeedbackDialog(
@@ -2204,20 +2273,16 @@ fun QuickListOverlay(apps: List<AppInfo>,
         enabled = settings.widgetGlassEffect && !settings.autoWallpapers && !settings.monochrome
     )
     val isLightHour = PreferenceManager.isLightHour(context)
-    val hourFgColor = if (isLightHour) {
+    // Keep photo-derived ink and glass contrast together. App icons use their own settings.
+    val widgetSettings = if (wallpaperReady || !settings.autoWallpapers || settings.monochrome) settings
+        else settings.copy(themedColors = null)
+    val hourFgColor = if (isLightHour || widgetSettings.widgetBackdrop != null) {
         if(settings.monochrome) Color.Black else Color.White
     } else Color.White.copy(alpha = 0.7f)
     val hourBgColor = if(settings.monochrome) Color.Transparent else Color.Black
-    val foregroundColor = if(settings.showThemedText && settings.themedColors != null) {
-        Color(settings.themedColors!!.textFg)
-    } else {
-        hourFgColor
-    }
-    val backgroundColor = if(settings.showThemedText && settings.themedColors != null) {
-        Color(settings.themedColors!!.textBg)
-    } else {
-        hourBgColor
-    }
+    val widgetPalette = widgetSettings.themedColors.takeIf { settings.showThemedText }
+    val foregroundColor = widgetPalette?.let { Color(it.textFg) } ?: hourFgColor
+    val backgroundColor = widgetPalette?.let { Color(it.textBg) } ?: hourBgColor
 
     var showWidgetSettings by remember { mutableStateOf(false) }
     val completedGuides = buildSet {
@@ -2234,9 +2299,61 @@ fun QuickListOverlay(apps: List<AppInfo>,
         completed = completedGuides,
         hasClock = !settings.hasCustomWidgets && "time" in settings.widgetIds,
     ) else null)
-    InboxGuideTimeout(active = activeGuide == HomeGuideStep.INBOX) {
-        settingsModel.setStepGuideShown(context, inboxGestureKey)
+    val lifecycleState by lifecycleOwner.lifecycle.currentStateAsState()
+    // Empty widget IDs are the initial placeholder. Do not skip ahead of a
+    // pending clock guide or count time spent in Calendar, Recents or a drawer.
+    val teachingInbox by rememberUpdatedState(
+        activeGuide == HomeGuideStep.INBOX && settings.widgetIds.isNotEmpty() &&
+            isHomeVisible() && lifecycleState == Lifecycle.State.RESUMED &&
+            LocalWindowInfo.current.isWindowFocused
+    )
+    fun finishInboxGuide() {
+        // The preference snapshot updates immediately and flushes on IO. A fast
+        // return from the Inbox must not start a second prompt on Home.
+        PreferenceManager.setBoolean(context, inboxGestureKey, true)
         inboxGestureShown = true
+    }
+    InboxGuideTimeout(active = teachingInbox) {
+        if (!inboxGestureShown) {
+            finishInboxGuide()
+            offerNotificationAccess = true
+        }
+    }
+    // Keep the location launchers alive when the onboarding sheet closes.
+    val updateWeatherWidget = rememberWeatherWidgetToggle(settingsModel)
+    if (offerNotificationAccess) {
+        NotificationAccessOnboarding {
+            offerNotificationAccess = false
+            offerWeather = true
+        }
+    }
+    val homeReady = offerWeather && guidePreferencesLoaded && inboxGestureShown && isHomeVisible() &&
+        !showWidgetSettings && activeFolderId == null && !workspaceOpen && pendingModule == null &&
+        lifecycleState == Lifecycle.State.RESUMED
+    if (homeReady && !offerNotificationAccess) {
+        // The sheet takes focus, so only require Home window focus before it opens.
+        var showing by rememberSaveable { mutableStateOf(false) }
+        if (!showing && LocalWindowInfo.current.isWindowFocused) {
+            LaunchedEffect(Unit) {
+                if (PreferenceManager.hasKey(context, PreferenceManager.PENDING_WEATHER_OFFER)) {
+                    PreferenceManager.clear(context, PreferenceManager.PENDING_WEATHER_OFFER)
+                }
+                if (PreferenceManager.getCustomWidgets(context) ||
+                    PreferenceManager.getBoolean(context, PreferenceManager.SHOW_WEATHER_WIDGET, false)) {
+                    offerWeather = false
+                } else {
+                    showing = true
+                }
+            }
+        }
+        if (showing) HomeSetupSheet(
+            weather = true,
+            onEnable = {
+                offerWeather = false
+                updateWeatherWidget(true)
+            },
+            onDismiss = { offerWeather = false },
+        )
     }
     val showThemedIcon = settings.showThemedIcons && settings.autoWallpapers
     fun exitWidgetSettings() {
@@ -2263,6 +2380,10 @@ fun QuickListOverlay(apps: List<AppInfo>,
     val openNotificationShade = key(activeFolderId, workspaceOpen, pendingModule) {
         if (isHomeVisible() && !showWidgetSettings) rememberNotificationShadeSwipe(context) else ({})
     }
+    // A delayed access check belongs to the Home surface where the gesture began.
+    val launchRecents = if (isHomeVisible() && !showWidgetSettings &&
+        activeFolderId == null && !workspaceOpen && pendingModule == null
+    ) rememberPendingLaunch() else null
     // Each Home surface owns its pending launch, including during animated navigation.
     val launchPattern = key(isHomeVisible(), showWidgetSettings, activeFolderId, workspaceOpen, pendingModule) {
         rememberPatternAppLaunch(
@@ -2295,15 +2416,15 @@ fun QuickListOverlay(apps: List<AppInfo>,
                 if(settings.hasCustomWidgets) {
                     WidgetHostScreen(
                         modifier = Modifier.fillMaxSize(),
-                        appWidgetManager = appWidgetManager,
-                        appWidgetHost = mainWidgetHost,
+                        appWidgetManager = appWidgetManager(),
+                        appWidgetHost = mainWidgetHost(),
                         widgetPrefsTitle = "widgets_center",
                         gridColumns = 9,
                         onSwipeRight = {},
                         onSwipeLeft = {},
                         onLongPressGuideCompleted = completeWidgetLongPressGuide,
                     )
-                } else {
+                } else ProvideHomeWidgetTime {
                     key(widgetOrientation, settings.widgetResetGeneration) {
                         DraggableQuickWidgetsContainer (
                             modifier = Modifier.fillMaxSize(),
@@ -2331,7 +2452,7 @@ fun QuickListOverlay(apps: List<AppInfo>,
                                 when (id) {
                             "time" -> Box {
                                 WidgetClock(
-                                    settings.copy(timeHeightScale = heightScale ?: settings.timeHeightScale),
+                                    widgetSettings.copy(timeHeightScale = heightScale ?: settings.timeHeightScale),
                                     foregroundColor,
                                     editMode = editMode,
                                     backgroundColor,
@@ -2371,13 +2492,13 @@ fun QuickListOverlay(apps: List<AppInfo>,
                                 }
                             }
                             "date" -> WidgetDate(
-                                settings.copy(dateHeightScale = heightScale ?: settings.dateHeightScale),
+                                widgetSettings.copy(dateHeightScale = heightScale ?: settings.dateHeightScale),
                                 foregroundColor,
                                 showBorder = false,
                                 backgroundColor,
                                 glassBackground = glassBackground)
                             "weather" -> WeatherWidget(
-                                settings = settings,
+                                settings = widgetSettings,
                                 foregroundColor = foregroundColor,
                                 editMode = editMode,
                                 backgroundColor = backgroundColor,
@@ -2391,13 +2512,13 @@ fun QuickListOverlay(apps: List<AppInfo>,
                                 glassBackground = glassBackground,
                             )
                             "battery" -> BatteryStatusContent(
-                                settings,
+                                widgetSettings,
                                 foregroundColor,
                                 showBorder = editMode,
                                 batteryState = batteryState.value,
                                 glassBackground = glassBackground)
                             "notifications" -> NotificationIconRow(
-                                settings = settings,
+                                settings = widgetSettings,
                                 foregroundColor =  foregroundColor,
                                 showBorder = editMode,
                                 backgroundColor = backgroundColor,
@@ -2463,7 +2584,7 @@ fun QuickListOverlay(apps: List<AppInfo>,
                             Modifier.fillMaxSize()
                         })
                             //.border(1.dp, color = Color.Red)
-                            .pointerInput(Unit){
+                            .pointerInput(launchRecents) {
                                 detectTapGestures (
                                     onLongPress = {
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -2480,7 +2601,7 @@ fun QuickListOverlay(apps: List<AppInfo>,
                                             settingsModel.setStepGuideShown(context,recentAppsGestureKey)
                                             recentAppsGestureShown = true
                                         }
-                                        onDoubleTap()
+                                        launchRecents?.invoke("recents", onDoubleTap)
                                     }
                                 )
                             }
@@ -2488,9 +2609,9 @@ fun QuickListOverlay(apps: List<AppInfo>,
                             .detectGestures(
                                 onInbox = {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    if (com.jeerovan.comfer.notifications.NotificationInboxActivity.open(context) && activeGuide == HomeGuideStep.INBOX) {
-                                        settingsModel.setStepGuideShown(context, inboxGestureKey)
-                                        inboxGestureShown = true
+                                    val guided = teachingInbox && !inboxGestureShown
+                                    if (NotificationInboxActivity.open(context, guided = guided) && guided) {
+                                        finishInboxGuide()
                                     }
                                 },
                                 onSwipeUp = {
@@ -2593,7 +2714,7 @@ fun QuickListOverlay(apps: List<AppInfo>,
                                 isLightMode = settings.isLightHour,
                                 onTappingFolder = handleFolderTap,
                                 showGestureGuide = activeGuide == HomeGuideStep.SWIPE_UP,
-                                showInboxGestureGuide = activeGuide == HomeGuideStep.INBOX,
+                                showInboxGestureGuide = teachingInbox,
                             )
                         }
                         if(activeGuide == HomeGuideStep.SETTINGS) {
@@ -2636,15 +2757,18 @@ fun QuickListOverlay(apps: List<AppInfo>,
 }
 
 @Composable
-fun SearchListOverlay(apps: List<AppInfo>,
+internal fun SearchListOverlay(apps: List<AppInfo>,
                       notificationPackages: List<String>,
-                      contacts: List<Contact>,
+                      contactState: ContactsUiState,
                       onRequestContactsPermission: () -> Unit,
                       onSwipeDown: () -> Unit,
                       settingsModel: SettingsViewModel,
-                      hasContactPermission: Boolean) {
+                      contactsPermission: Boolean?,
+                      onContactsResumed: suspend () -> Unit) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
+    val hasContactPermission = contactsPermission == true
+    val visibleContacts = if (hasContactPermission) contactState else ContactsUiState.Loading
     var iconSize by remember { mutableStateOf(48.dp) }
     var iconShape: Shape by remember { mutableStateOf(CircleShape) }
     var inputText by remember { mutableStateOf("") }
@@ -2657,6 +2781,14 @@ fun SearchListOverlay(apps: List<AppInfo>,
     var searchTabSwipeGestureShown by remember { mutableStateOf(true)}
     var searchSwipeDownGestureShown by remember { mutableStateOf(true)}
     var activeTab: SearchTab by remember { mutableStateOf(SearchTab.APPS) }
+    if (activeTab == SearchTab.CONTACTS) {
+        val currentRefresh by rememberUpdatedState(onContactsResumed)
+        val scope = rememberCoroutineScope()
+        LifecycleResumeEffect(Unit) {
+            val check = scope.launch { currentRefresh() }
+            onPauseOrDispose { check.cancel() }
+        }
+    }
     val filteredApps by produceState<List<AppInfo>>(
         initialValue = uniqueSearchApps(apps),
         key1 = apps,
@@ -2672,6 +2804,7 @@ fun SearchListOverlay(apps: List<AppInfo>,
             uniqueSearchApps(apps)
         }
     }
+    val contacts = visibleContacts.contacts
     val filteredContacts by produceState<List<Contact>>(
         initialValue = contacts,
         key1 = contacts,
@@ -2962,32 +3095,10 @@ fun SearchListOverlay(apps: List<AppInfo>,
                                             )
                                         },
                                 ) {
-                                    if (hasContactPermission) {
-                                        if (contacts.isEmpty()) {
-                                            Box(
-                                                modifier = Modifier.fillMaxSize(),
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                CircularProgressIndicator()
-                                            }
-                                        } else {
-                                            LazyColumn(
-                                                state = lazyListState,
-                                                modifier = Modifier
-                                                    .fillMaxSize()
-                                                    .padding(horizontal = 8.dp),
-                                            ) {
-                                                items(
-                                                    items = filteredContacts,
-                                                    key = { contact -> contact.id },
-                                                ) { contact ->
-                                                    ContactListItem(
-                                                        contact,
-                                                        isSelected = contact.id == selectedContact?.id,
-                                                    )
-                                                }
-                                            }
-                                        }
+                                    if (contactsPermission != false) {
+                                        ContactSearchResults(
+                                            visibleContacts, filteredContacts, selectedContact, lazyListState, 8.dp
+                                        )
                                     } else {
                                         PermissionRequestView { onRequestContactsPermission() }
                                     }
@@ -3196,27 +3307,10 @@ fun SearchListOverlay(apps: List<AppInfo>,
                 ) { targetTab ->
                     if (targetTab == SearchTab.CONTACTS) {
                         Box(modifier = Modifier.fillMaxSize()) {
-                            if (hasContactPermission) {
-                                if(contacts.isEmpty()){
-                                    Box(
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        CircularProgressIndicator()
-                                    }
-                                } else {
-                                    LazyColumn(
-                                        state = lazyListState,
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .padding(horizontal = 16.dp)
-                                    ) {
-                                        items(filteredContacts, key = { contact -> contact.id }) { contact ->
-                                            ContactListItem(contact,
-                                                isSelected = (contact.id == selectedContact?.id))
-                                        }
-                                    }
-                                }
+                            if (contactsPermission != false) {
+                                ContactSearchResults(
+                                    visibleContacts, filteredContacts, selectedContact, lazyListState, 16.dp
+                                )
                             } else {
                                 PermissionRequestView { onRequestContactsPermission() }
                             }
@@ -3357,6 +3451,47 @@ fun SearchListOverlay(apps: List<AppInfo>,
 }
 
 @Composable
+private fun ContactSearchResults(
+    state: ContactsUiState,
+    filteredContacts: List<Contact>,
+    selectedContact: Contact?,
+    listState: LazyListState,
+    horizontalPadding: Dp,
+) {
+    if (state.contacts.isNotEmpty()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize().padding(horizontal = horizontalPadding),
+        ) {
+            items(filteredContacts, key = { it.id }) { contact ->
+                ContactListItem(contact, isSelected = contact.id == selectedContact?.id)
+            }
+        }
+        return
+    }
+
+    Box(
+        modifier = Modifier.fillMaxSize().padding(horizontal = horizontalPadding),
+        contentAlignment = Alignment.Center,
+    ) {
+        when (state) {
+            ContactsUiState.Idle -> Unit
+            ContactsUiState.Loading -> CircularProgressIndicator()
+            else -> Text(
+                modifier = Modifier.fillMaxWidth(),
+                text = stringResource(
+                    if (state is ContactsUiState.Loaded) R.string.contacts_empty
+                    else R.string.contacts_unavailable
+                ),
+                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.bodyMedium,
+                textAlign = TextAlign.Center,
+            )
+        }
+    }
+}
+
+@Composable
 fun ContactListItem(contact: Contact,isSelected:Boolean) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -3471,8 +3606,7 @@ fun AppListOverlay(apps: List<AppInfo>,
     val context = LocalContext.current
     val view = LocalView.current
     val clickSound = rememberDrawerClickSound()
-    val packageManager = context.packageManager
-    val scope = rememberCoroutineScope()
+    val launchIcon = rememberIconLaunch()
     val haptic = LocalHapticFeedback.current
     var iconSize by remember { mutableStateOf(48.dp) }
     var iconShape: Shape by remember { mutableStateOf(CircleShape) }
@@ -3544,7 +3678,7 @@ fun AppListOverlay(apps: List<AppInfo>,
         modifier = Modifier
             .fillMaxSize()
             .onGloballyPositioned { drawerCoordinates = it }
-            .pointerInput(activeFolderId) {
+            .pointerInput(activeFolderId, launchIcon) {
                 if (activeFolderId == null) {
                     detectTapGestures(
                         onLongPress = { onLongPress() },
@@ -3563,13 +3697,7 @@ fun AppListOverlay(apps: List<AppInfo>,
                                                 it.localToWindow(Offset(centerIconX + halfSize, centerIconY + halfSize))
                                             )
                                         }
-                                        val options = iconLaunchOptions(view, bounds)
-                                        scope.launch(Dispatchers.IO) {
-                                            val launchIntent = CommonUtil.getLaunchIntentSafe(context, app.packageName)
-                                            withContext(Dispatchers.Main) {
-                                                handleStartActivity(context, launchIntent, options)
-                                            }
-                                        }
+                                        launchIcon(app.packageName, iconLaunchOptions(view, bounds))
                                     }
                                     if(!doubleTapShown && horizontalSwipeShown){
                                         settingsModel.setStepGuideShown(context,doubleTapKey)
@@ -3606,7 +3734,7 @@ fun AppListOverlay(apps: List<AppInfo>,
                 apps = apps,
                 notificationPackages,
                 updateCenterIndex = { updateCenterAppIndex(it) },
-                scrollOffset = -drawerScroll.offset,
+                scrollOffset = { -drawerScroll.offset },
                 occurrenceOffset = -drawerScroll.wrappedIconSteps,
                 iconSize = iconSize,
                 iconShape = iconShape,
@@ -3908,6 +4036,21 @@ fun CircularSeekBar(
 
 
 @Composable
+internal fun rememberNotificationBadgePackages(hasNotificationAccess: Boolean): List<String> {
+    if (!hasNotificationAccess) return emptyList()
+
+    // The notification row needs every revision. App dots only depend on membership,
+    // so a progress update, a new sibling or a change in post order can skip Home.
+    val notifications = MyNotificationListenerService.activeNotifications.collectAsState()
+    val packages by remember(notifications) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            notifications.value.mapTo(mutableSetOf()) { it.packageName }
+        }
+    }
+    return remember(packages) { packages.toList() }
+}
+
+@Composable
 fun LauncherScreen(appInfoViewModel: AppInfoViewModel,
                    settingsViewModel: SettingsViewModel,
                    mainViewModel: MainViewModel,
@@ -3915,7 +4058,6 @@ fun LauncherScreen(appInfoViewModel: AppInfoViewModel,
                    widgetHosts: WidgetHostManager) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
     var isAppListVisible by remember { mutableStateOf(false) }
@@ -3929,7 +4071,6 @@ fun LauncherScreen(appInfoViewModel: AppInfoViewModel,
     val settingInfoUiState by settingsViewModel.launcherSettingsState.collectAsState()
     val batteryState = rememberBatteryState(settingInfoUiState.showBuiltInBattery)
     val mainUiState by mainViewModel.uiState.collectAsState()
-    val notifications by MyNotificationListenerService.activeNotifications.collectAsState()
 
     val quickApps = remember(appInfoUiState.quickApps, settingInfoUiState.arrangeInAlphabeticalOrder) {
         appInfoUiState.quickApps.orderedForDisplay(settingInfoUiState.arrangeInAlphabeticalOrder)
@@ -3946,8 +4087,6 @@ fun LauncherScreen(appInfoViewModel: AppInfoViewModel,
     }
 
     val wallpaperMotionEnabled = settingInfoUiState.autoWallpapers && settingInfoUiState.wallpaperMotionEnabled
-    val spatialEnabled = com.jeerovan.comfer.spatial.rememberLocalWallpaperChoice().spatial && settingInfoUiState.autoWallpapers
-    val hasNotificationAccess = settingInfoUiState.hasNotificationAccess
 
     LaunchedEffect(mainUiState.iconVersion, // after changing background, update app icons.
         settingInfoUiState.appListsVersion, // after modifying app list: quick list <-> primary list (in or between)
@@ -3959,23 +4098,7 @@ fun LauncherScreen(appInfoViewModel: AppInfoViewModel,
         appInfoViewModel.reloadList()
     }
 
-    val notificationPackages by remember(notifications, hasNotificationAccess) {
-        derivedStateOf {
-            // First, check if notification access is even enabled
-            if (!hasNotificationAccess) {
-                emptyList() // Return an empty list if access is not granted
-            } else {
-                // If access is granted, proceed with mapping the packages
-                notifications.mapNotNull { sbn ->
-                    try {
-                        sbn.packageName
-                    } catch (_: Exception) {
-                        null // Gracefully handle any exceptions
-                    }
-                }
-            }
-        }
-    }
+    val notificationPackages = rememberNotificationBadgePackages(settingInfoUiState.hasNotificationAccess)
 
     LaunchedEffect(Unit) {
         mainViewModel.backPressEvent.collect {
@@ -4015,59 +4138,28 @@ fun LauncherScreen(appInfoViewModel: AppInfoViewModel,
 
     val backgroundImage = mainUiState.imagePath
 
-    val contacts by contactsViewModel.contacts.collectAsState()
-    var hasContactsPermission by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.READ_CONTACTS
-            ) == PackageManager.PERMISSION_GRANTED
-        )
-    }
+    // Unknown until Contacts is visible. Neither Home nor Apps needs this Binder call.
+    var hasContactsPermission by remember { mutableStateOf<Boolean?>(null) }
     val contactsPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
-        onResult = { isGranted ->
-            hasContactsPermission = isGranted
+        onResult = { granted ->
+            val changed = hasContactsPermission != granted
+            hasContactsPermission = granted
+            // A permission dialog normally returns before ON_RESUME. An immediate
+            // grant can arrive while already resumed, with no lifecycle event.
+            if (!granted || (changed && isSearchListVisible &&
+                    lifecycleOwner.lifecycle.currentState == Lifecycle.State.RESUMED)) {
+                contactsViewModel.refreshIfNeeded(granted)
+            }
         }
     )
-    fun onRequestContactsPermission(){
-        contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
-    }
-    DisposableEffect(lifecycleOwner, hasContactsPermission) {
-        val observer = LifecycleEventObserver { _, event ->
-            // Trigger on resume
-            if (event == Lifecycle.Event.ON_RESUME) {
-                // Only fetch if permission has been granted
-                if (hasContactsPermission) {
-                    contactsViewModel.refreshIfNeeded(true)
-                }
-            }
-        }
-        // Add the observer to the lifecycle
-        lifecycleOwner.lifecycle.addObserver(observer)
 
-        // When the effect leaves the Composition, remove the observer
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
+    suspend fun showRecents() {
+        if (showDisclosure) return
+        val hasAccess = withContext(Dispatchers.IO) {
+            isAccessibilityServiceEnabled(context, RecentsAccessibilityService::class.java)
         }
-    }
-
-    fun showRecents(){
-        coroutineScope.launch(Dispatchers.IO) {
-            val hasAccess = isAccessibilityServiceEnabled(
-                context,
-                RecentsAccessibilityService::class.java
-            )
-            if (hasAccess) {
-                withContext(Dispatchers.Main) {
-                    showRecentApps()
-                }
-            } else {
-                withContext(Dispatchers.Main) {
-                    showDisclosure = true
-                }
-            }
-        }
+        if (hasAccess) showRecentApps() else showDisclosure = true
     }
 
     Box(
@@ -4081,16 +4173,21 @@ fun LauncherScreen(appInfoViewModel: AppInfoViewModel,
         // onStop temporarily clears imagePath; retain the applied image while Home is inactive.
         var spatialPath by remember { mutableStateOf<String?>(null) }
         if (backgroundImage != null) spatialPath = backgroundImage
-        val currentCloud = com.jeerovan.comfer.spatial.rememberCloudWallpaper(
-            spatialPath, spatialEnabled,
-        )
         if (settingInfoUiState.autoWallpapers) {
+            // Cloud metadata and the renderer must use the same 3D preference subscription.
+            val spatialEnabled = com.jeerovan.comfer.spatial.rememberLocalWallpaperChoice().spatial
+            val cloudFile = remember(spatialPath) {
+                spatialPath?.substringAfterLast('/')?.startsWith("comfer_") == true
+            }
+            val currentCloud = if (cloudFile) {
+                com.jeerovan.comfer.spatial.rememberCloudWallpaper(spatialPath, spatialEnabled)
+            } else null
             spatialHint = com.jeerovan.comfer.spatial.renderLocalSpatialWallpaper(
                 motionEnabled = wallpaperMotionEnabled,
                 width = maxWidthPx, height = maxHeightPx,
                 path = spatialPath,
-                ownWallpapers = settingInfoUiState.wallpaperDirectory != null &&
-                    spatialPath?.substringAfterLast('/')?.startsWith("comfer_") != true,
+                spatialEnabled = spatialEnabled,
+                ownWallpapers = settingInfoUiState.wallpaperDirectory != null && !cloudFile,
                 cloudDepthUrl = currentCloud?.depthUrl,
                 cloudSceneUrl = currentCloud?.spatialSceneUrl,
             )
@@ -4110,8 +4207,8 @@ fun LauncherScreen(appInfoViewModel: AppInfoViewModel,
         ) {
             QuickListOverlay(apps = quickApps,
                 folders,
-                widgetHosts.appWidgetManager,
-                widgetHosts.mainHost,
+                { widgetHosts.appWidgetManager },
+                { widgetHosts.mainHost },
                 notificationPackages = notificationPackages,
                 settingsModel = settingsViewModel,
                 batteryState = batteryState,
@@ -4140,6 +4237,7 @@ fun LauncherScreen(appInfoViewModel: AppInfoViewModel,
                     isSearchListVisible = true
                 },
                 onDoubleTap = { showRecents() },
+                wallpaperReady = spatialHint?.wallpaperReady ?: true,
                 isHomeVisible = isHomeVisible,
             )
         }
@@ -4175,13 +4273,30 @@ fun LauncherScreen(appInfoViewModel: AppInfoViewModel,
             enter = layer2Enter,
             exit = layer2Exit
         ) {
-            SearchListOverlay (apps = searchableApps,
+            val contactState by contactsViewModel.state.collectAsState()
+            SearchListOverlay(apps = searchableApps,
                 notificationPackages,
-                contacts,
+                contactState,
                 onSwipeDown = { isSearchListVisible = false },
-                onRequestContactsPermission = { onRequestContactsPermission() },
+                onRequestContactsPermission = {
+                    contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+                },
                 settingsModel = settingsViewModel,
-                hasContactPermission = hasContactsPermission
+                contactsPermission = hasContactsPermission,
+                onContactsResumed = {
+                    if (isSearchListVisible) {
+                        hasContactsPermission = null
+                        val granted = withContext(Dispatchers.IO) {
+                            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) ==
+                                PackageManager.PERMISSION_GRANTED
+                        }
+                        // An explicit permission result wins over an older service reply.
+                        if (isSearchListVisible && hasContactsPermission == null) {
+                            hasContactsPermission = granted
+                            contactsViewModel.refreshIfNeeded(granted)
+                        }
+                    }
+                }
             )
         }
 
@@ -4235,11 +4350,15 @@ fun LauncherScreen(appInfoViewModel: AppInfoViewModel,
         spatialHint?.let { hint ->
             if (hint.pending || hint.failed) com.jeerovan.comfer.spatial.SpatialProgressHint(
                 modifier = Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(16.dp),
-                active = com.jeerovan.comfer.spatial.rememberWallpaperActive(),
+                active = hint.active,
                 failed = hint.failed, progress = hint.progress, onRetry = hint.retry,
             )
         }
-        AutoUpdateManager(snackbarHostState,settingInfoUiState.shouldAppUpdatePromptUserCounter)
+        AutoUpdateManager(
+            snackbarHostState,
+            settingInfoUiState.shouldAppUpdatePromptUserCounter,
+            remember(context) { AppUpdateHandler(context) },
+        )
         SnackbarHost(
             hostState = snackbarHostState,
             modifier = Modifier
@@ -4260,6 +4379,7 @@ fun AnimatedBackground(
     maxHeightPx: Float,
     externalOrbit: State<Double>? = null,
     spatialOverscan: Boolean = false,
+    onPhotoReady: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
 
@@ -4276,15 +4396,19 @@ fun AnimatedBackground(
             .build()
     }
 
-    val active = com.jeerovan.comfer.spatial.rememberWallpaperActive()
-    val angleState = externalOrbit ?: com.jeerovan.comfer.spatial.rememberWallpaperOrbit(wallpaperMotionEnabled, active)
+    // The spatial parent already observes screen power and animation settings for its orbit.
+    val angleState = externalOrbit ?: com.jeerovan.comfer.spatial.rememberWallpaperOrbit(
+        wallpaperMotionEnabled,
+        wallpaperMotionEnabled && com.jeerovan.comfer.spatial.rememberWallpaperActive(),
+    )
 
     AsyncImage(
         model = imageRequest,
+        onSuccess = { onPhotoReady?.invoke() },
         contentDescription = stringResource(R.string.background_image),
         modifier = Modifier
             .fillMaxSize()
-            .scale(if (spatialOverscan) 1.24f else if (wallpaperMotionEnabled) 1.2f else 1f)
+            .scale(com.jeerovan.comfer.spatial.wallpaperScale(wallpaperMotionEnabled, spatialOverscan))
             .graphicsLayer {
                 // 3. Defer Read: Only read the state INSIDE this block.
                 // This runs on the RenderThread/Layout phase, NOT the Main Thread composition.
@@ -4308,12 +4432,21 @@ private fun lerp(start: Float, stop: Float, fraction: Float): Float {
     return start + (stop - start) * fraction
 }
 
+private class DrawerSlot(val x: Float, val y: Float, val size: Dp)
+
+// Only center feedback and the icon layers need to observe motion between slots.
+@Composable
+private fun DrawerCenterEffect(fraction: State<Float>, report: (Float) -> Unit) {
+    val progress = fraction.value
+    SideEffect { report(progress) }
+}
+
 @Composable
 fun UshapedAppList(
     apps: List<AppInfo>,
     notificationPackages: List<String>,
     updateCenterIndex: (Int) -> Unit,
-    scrollOffset: Float,
+    scrollOffset: () -> Float,
     iconSize: Dp,
     iconShape: Shape,
     updateCenterIconGeom: (x: Float, y: Float, size: Float) -> Unit,
@@ -4361,19 +4494,25 @@ fun UshapedAppList(
 
         val numVisibleIcons = layoutParams.numSideIcons * 2 + layoutParams.numTopIcons + 1
 
-        // Direct calculation - scrollOffset changes frequently so no derivedStateOf needed
-        val smoothScrollIndex = scrollOffset / U_SHAPE_ICON_STEP
-        val baseScrollIndex = floor(smoothScrollIndex)
-        val scrollFraction = smoothScrollIndex - baseScrollIndex
+        // The set of visible occurrences only changes on a whole step. Capture that
+        // step with its layers so an outgoing layer cannot wrap back to the start.
+        val baseScrollIndex = remember(scrollOffset) {
+            derivedStateOf { floor(scrollOffset() / U_SHAPE_ICON_STEP) }
+        }.value
+        val scrollFraction = remember(scrollOffset, baseScrollIndex) {
+            derivedStateOf { (scrollOffset() / U_SHAPE_ICON_STEP - baseScrollIndex).coerceIn(0f, 1f) }
+        }
         val startLogicalIndex = uShapeLogicalIndex(
             scrollIndex = baseScrollIndex.toLong(),
             visibleIconCount = numVisibleIcons,
             slot = 0,
         )
 
-        // Cache position calculation function
-        val getPositionForSlot = remember(layoutParams) {
-            { slot: Int, center: Int ->
+        val centerSlot = layoutParams.numSideIcons + layoutParams.numTopIcons / 2
+        // Include slot -1 so the outgoing icon can slide beyond the left column.
+        val slots = remember(layoutParams, iconSize) {
+            List(numVisibleIcons + 1) { index ->
+                val slot = index - 1
                 when {
                     slot < layoutParams.numSideIcons -> {
                         val xPos = layoutParams.leftColumnX
@@ -4381,7 +4520,7 @@ fun UshapedAppList(
                                 (layoutParams.numSideIcons - 1) * layoutParams.iconWithSpace -
                                 (slot - 1) * layoutParams.verticalSpacingPx -
                                 slot * layoutParams.smallIconPx
-                        Pair(xPos, yPos)
+                        DrawerSlot(xPos, yPos, smallIconSize)
                     }
                     slot < layoutParams.numSideIcons + layoutParams.numTopIcons -> {
                         val arcIndex = slot - layoutParams.numSideIcons
@@ -4391,11 +4530,11 @@ fun UshapedAppList(
                         var yPos = layoutParams.arcCenterY -
                                 layoutParams.arcRadius * sin(angle).toFloat() -
                                 layoutParams.smallIconPx / 2
-                        if (slot == center) {
+                        if (slot == centerSlot) {
                             xPos = xPos + layoutParams.smallIconPx / 2 - layoutParams.largeIconPx / 2
                             yPos = yPos + layoutParams.smallIconPx / 2 - layoutParams.largeIconPx / 2
                         }
-                        Pair(xPos, yPos)
+                        DrawerSlot(xPos, yPos, if (slot == centerSlot) largeIconSize else smallIconSize)
                     }
                     else -> {
                         val sideIndex = slot - layoutParams.numSideIcons - layoutParams.numTopIcons
@@ -4403,47 +4542,41 @@ fun UshapedAppList(
                         val yPos = layoutParams.sideColumnY + layoutParams.verticalSpacingPx +
                                 sideIndex * layoutParams.verticalSpacingPx +
                                 sideIndex * layoutParams.smallIconPx
-                        Pair(xPos, yPos)
+                        DrawerSlot(xPos, yPos, smallIconSize)
                     }
                 }
             }
         }
 
-        val centerSlot = layoutParams.numSideIcons + layoutParams.numTopIcons / 2
+        DrawerCenterEffect(scrollFraction) { progress ->
+            val i = if (progress >= .5f) centerSlot + 1 else centerSlot
+            val current = slots[i + 1]
+            val previous = slots[i]
+            val x = lerp(current.x, previous.x, progress)
+            val y = lerp(current.y, previous.y, progress)
+            val sizePx = with(density) { lerp(current.size.value, previous.size.value, progress).dp.toPx() }
+            updateCenterIndex(wrapAppIndex(startLogicalIndex + i, totalIcons))
+            updateCenterIconGeom(x + sizePx / 2, y + sizePx / 2, sizePx)
+        }
 
         for (i in 0 until numVisibleIcons) {
             val logicalIndex = startLogicalIndex + i
             val appIndex = wrapAppIndex(logicalIndex, totalIcons)
-
-            val posCurrent = getPositionForSlot(i, centerSlot)
-            val posPrev = getPositionForSlot(i - 1, centerSlot)
-
-            val x = lerp(posCurrent.first, posPrev.first, scrollFraction)
-            val y = lerp(posCurrent.second, posPrev.second, scrollFraction)
-
-            val sizeCurrent = if (i == centerSlot) largeIconSize else smallIconSize
-            val sizePrev = if ((i - 1) == centerSlot) largeIconSize else smallIconSize
-            val size = lerp(sizeCurrent.value, sizePrev.value, scrollFraction).dp
-
-            if (i == centerSlot + if (scrollFraction >= .5f) 1 else 0) {
-                val sizePx = with(density) { size.toPx() }
-                SideEffect {
-                    updateCenterIndex(appIndex)
-                    updateCenterIconGeom(x + sizePx / 2, y + sizePx / 2, sizePx)
-                }
-            }
+            val current = slots[i + 1]
+            val previous = slots[i]
 
             // Preserve the identity of an app occurrence as it moves between slots.
             // The unwrapped logical index also stays unique when a small app list is
             // repeated around the U-shape, avoiding duplicate package-name keys.
             key(logicalIndex + occurrenceOffset) {
-                val renderedSizePx = with(density) { size.toPx() }
                 // Layout offset/size round to whole pixels, visibly stepping at
                 // low sensitivity. Keep a sharp, fixed-size icon layer and apply
                 // fractional translation and scaling, including its badge.
                 Box(Modifier.graphicsLayer {
-                    translationX = x
-                    translationY = y
+                    val progress = scrollFraction.value
+                    val renderedSizePx = lerp(current.size.value, previous.size.value, progress).dp.toPx()
+                    translationX = lerp(current.x, previous.x, progress)
+                    translationY = lerp(current.y, previous.y, progress)
                     transformOrigin = TransformOrigin(0f, 0f)
                     scaleX = com.jeerovan.comfer.ui.layerScale(renderedSizePx, this.size.width)
                     scaleY = com.jeerovan.comfer.ui.layerScale(renderedSizePx, this.size.height)
@@ -4570,6 +4703,15 @@ internal data class UShapeLayoutParams(
 )
 
 
+// A failed audio Binder call must not consume the tap. Keep the action outside this guard.
+private fun View.playLauncherClick() {
+    try {
+        playSoundEffect(SoundEffectConstants.CLICK)
+    } catch (failure: RuntimeException) {
+        if (failure.cause !is android.os.DeadObjectException) throw failure
+    }
+}
+
 @Composable
 fun AppIcon(app: AppInfo,
             notificationPackages: List<String>,
@@ -4584,7 +4726,7 @@ fun AppIcon(app: AppInfo,
     val haptic = LocalHapticFeedback.current
     val iconShape = getShapeFromShape(shape,iconSize)
     var iconCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    val scope = rememberCoroutineScope()
+    val launchIcon = if (clickable) key(app.packageName) { rememberIconLaunch() } else null
     Box (modifier = Modifier
         .offset(x = x, y = y),
         contentAlignment = Alignment.Center
@@ -4596,10 +4738,10 @@ fun AppIcon(app: AppInfo,
                 .onGloballyPositioned { coordinates ->
                     iconCoordinates = coordinates
                 }
-                .pointerInput(app.packageName, clickable) {
-                    if (clickable) detectTapGestures(
+                .pointerInput(app.packageName, launchIcon) {
+                    if (launchIcon != null) detectTapGestures(
                         onTap = {
-                            view.playSoundEffect(SoundEffectConstants.CLICK)
+                            view.playLauncherClick()
                             if (app.packageName.startsWith("folder_")) {
                                 onTappingFolder?.invoke(app.packageName)
                             } else {
@@ -4615,13 +4757,7 @@ fun AppIcon(app: AppInfo,
                                         ))
                                     )
                                 } else Rect.Zero
-                                val options = iconLaunchOptions(view, iconBounds)
-                                scope.launch(Dispatchers.IO) {
-                                    val intent = CommonUtil.getLaunchIntentSafe(context, app.packageName)
-                                    withContext(Dispatchers.Main) {
-                                        handleStartActivity(context, intent, options)
-                                    }
-                                }
+                                launchIcon(app.packageName, iconLaunchOptions(view, iconBounds))
                             }
                         },
                         onLongPress = {
@@ -4957,7 +5093,7 @@ fun CircularButton(
                     onTap = {
                         // Handle Click
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        view.playSoundEffect(SoundEffectConstants.CLICK)
+                        view.playLauncherClick()
                         onClick()
                     },
                     onLongPress = {
@@ -5385,8 +5521,9 @@ fun NotificationIconRow(
         hasAccess = settings.hasNotificationAccess,
         modifier = modifier,
         horizontal = settings.notificationLayoutId == 1,
-        color = widgetGlassColor(settings, baseColor, glassBackground),
+        color = rememberWidgetInk(settings, baseColor, glassBackground),
         glass = settings.widgetGlassEffect,
+        glassBackground = settings.widgetBackdrop,
         showBorder = showBorder,
         maxVisibleIcons = maxVisibleIcons,
     )
@@ -5485,7 +5622,7 @@ fun WidgetDate(
         if(customColor) settings.dateFontColor else foregroundColor
     } else Color.Transparent
     val baseColor = if(customColor) settings.dateFontColor.copy(alpha = settings.dateFontAlpha/100f) else foregroundColor
-    val textColor = widgetGlassColor(settings, baseColor, glassBackground)
+    val textColor = rememberWidgetInk(settings, baseColor, glassBackground)
     val shadowColor = if(customColor){
         if(settings.dateHasShadow)settings.dateShadowColor.toArgb()
         else Color.Transparent.toArgb()
@@ -5506,7 +5643,8 @@ fun WidgetDate(
                         angle = settings.dateAngle.toFloat(),
                         radius = settings.dateRadius.toFloat(),
                         shadowColor = shadowColor,
-                        glass = settings.widgetGlassEffect
+                        glass = settings.widgetGlassEffect,
+                        glassBackground = settings.glassTextBackground
                     )
                 2 ->
                     if(dateParts.size == 3) {
@@ -5521,7 +5659,8 @@ fun WidgetDate(
                                     angle = settings.dateAngle.toFloat(),
                                     radius = settings.dateRadius.toFloat(),
                                     shadowColor = shadowColor,
-                                    glass = settings.widgetGlassEffect
+                                    glass = settings.widgetGlassEffect,
+                                    glassBackground = settings.glassTextBackground
                                 )
                             }
                         }
@@ -5544,7 +5683,10 @@ fun WidgetClock(
     val context = LocalContext.current
     val view = LocalView.current
     val haptic = LocalHapticFeedback.current
-    val scope = rememberCoroutineScope()
+    // Leaving interaction mode disposes the pending lookup, even if editing ends quickly.
+    val launch = if (editMode) null else rememberPendingLaunch()
+    val currentTap by rememberUpdatedState(onTap)
+    val currentLongPress by rememberUpdatedState(onLongPress)
     val customColor = !settings.autoWallpapers && !settings.monochrome
     val borderColor = if (editMode && drawEditBorder) {
         if (customColor) {
@@ -5553,19 +5695,19 @@ fun WidgetClock(
     } else Color.Transparent
     Box(modifier = Modifier
         .border(width = 2.dp, color = borderColor, shape = RoundedCornerShape(8.dp))
-        .pointerInput(editMode) {
-            if (!editMode) {
+        .pointerInput(launch, context) {
+            if (launch != null) {
                 detectTapGestures(
                     onTap = {
-                        view.playSoundEffect(SoundEffectConstants.CLICK)
+                        view.playLauncherClick()
                         // Open Alarms
                         val intent = Intent(AlarmClock.ACTION_SHOW_ALARMS)
-                        scope.launch {
+                        launch(AlarmClock.ACTION_SHOW_ALARMS) {
                             val canHandle = withContext(Dispatchers.IO) {
                                 intent.resolveActivity(context.packageManager) != null
                             }
                             if (canHandle) handleStartActivity(context, intent, null)
-                            onTap()
+                            currentTap()
                         }
                     },
                     onLongPress = {
@@ -5575,12 +5717,12 @@ fun WidgetClock(
                             addCategory(Intent.CATEGORY_APP_CALENDAR)
                             flags = Intent.FLAG_ACTIVITY_NEW_TASK
                         }
-                        scope.launch {
+                        launch(Intent.CATEGORY_APP_CALENDAR) {
                             val canHandle = withContext(Dispatchers.IO) {
                                 calendarIntent.resolveActivity(context.packageManager) != null
                             }
                             if (canHandle) handleStartActivity(context, calendarIntent, null)
-                            onLongPress()
+                            currentLongPress()
                         }
                     }
                 )
@@ -5614,7 +5756,7 @@ fun TextClock(
     glassBackground: Color? = null
 ) {
     val baseColor = if (customColor) settings.timeFontColor.copy(alpha=settings.timeFontAlpha/100f) else foregroundColor
-    val color = widgetGlassColor(settings, baseColor, glassBackground)
+    val color = rememberWidgetInk(settings, baseColor, glassBackground)
     val shadowColor = if(customColor) {
         if(settings.timeHasShadow) settings.timeShadowColor.toArgb()
         else Color.Transparent.toArgb()
@@ -5644,6 +5786,7 @@ fun TextClock(
             shadowColor = Color(shadowColor),
             glass = settings.widgetGlassEffect,
             heightScale = settings.timeHeightScale,
+            glassBackground = settings.glassTextBackground,
         )
     }
 }
@@ -5716,11 +5859,10 @@ fun AnalogClock(
 @Composable
 fun AutoUpdateManager(
     snackbarHostState: SnackbarHostState,
-    shouldPromptUserCounter: Int
+    shouldPromptUserCounter: Int?,
+    updateHandler: AppUpdateHandler,
 ) {
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val updateHandler = remember { AppUpdateHandler(context) }
 
     // Handle "Update" button click from Prompt 1
     val updateLauncher = rememberLauncherForActivityResult(
@@ -5734,8 +5876,13 @@ fun AutoUpdateManager(
     val updateAction = stringResource(R.string.update_action)
     val updateDownloaded = stringResource(R.string.update_downloaded)
     val updateInstall = stringResource(R.string.update_install)
-    // 1. Check availability on trigger
-    LaunchedEffect(shouldPromptUserCounter) {
+    // Starting a second coroutine cannot retract a request already sent to Play.
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(updateHandler, shouldPromptUserCounter, lifecycle) {
+        if (shouldPromptUserCounter == null) return@LaunchedEffect
+        // Settings can arrive after Home is replaced. Wait once per trigger,
+        // cancelling on destruction without starting a check on every resume.
+        lifecycle.withResumed { }
         updateHandler.checkForUpdate(
             onUpdateAvailable = { updateInfo ->
                 scope.launch {
@@ -5770,8 +5917,8 @@ fun AutoUpdateManager(
         )
     }
 
-    // 2. Listen for background download progress
-    LaunchedEffect(Unit) {
+    // Listen for downloads even before the first settings snapshot arrives.
+    LaunchedEffect(updateHandler) {
         updateHandler.registerDownloadListener().collect { status ->
             if (status == InstallStatus.DOWNLOADED) {
                 // FIX: Launch in scope to prevent blocking the flow collector
@@ -5794,10 +5941,19 @@ fun AutoUpdateManager(
 
 
 class WidgetHostManager(private val context: Context) {
-    val appWidgetManager: AppWidgetManager = AppWidgetManager.getInstance(context)
-    lateinit var mainHost: AppWidgetHost
-    lateinit var leftHost: AppWidgetHost
-    lateinit var rightHost: AppWidgetHost
+    val appWidgetManager by lazy { AppWidgetManager.getInstance(context) }
+    private lateinit var center: Lazy<AppWidgetHost>
+    private lateinit var left: Lazy<AppWidgetHost>
+    private lateinit var right: Lazy<AppWidgetHost>
+    var mainHost: AppWidgetHost
+        get() = center.value
+        internal set(value) { center = lazyOf(value) }
+    var leftHost: AppWidgetHost
+        get() = left.value
+        internal set(value) { left = lazyOf(value) }
+    var rightHost: AppWidgetHost
+        get() = right.value
+        internal set(value) { right = lazyOf(value) }
 
     // startListening also applies pending RemoteViews and adapter updates inline.
     // Running it on IO races with layout/draw and corrupts the widget hierarchy.
@@ -5816,7 +5972,11 @@ class WidgetHostManager(private val context: Context) {
         scope.launch {
             for (listening in listeningRequests) {
                 if (listening) {
-                    for (host in listOf(mainHost, leftHost, rightHost)) {
+                    // Lifecycle events must never instantiate unused panels. A host
+                    // created after resume requests listening when its first view binds.
+                    for (panel in listOf(center, left, right)) {
+                        if (!panel.isInitialized()) continue
+                        val host = panel.value
                         if (host in startedHosts || !hasWidgetViews(host)) continue
                         // A start can register remotely before throwing while
                         // applying pending views. It still needs a matching stop.
@@ -5854,9 +6014,9 @@ class WidgetHostManager(private val context: Context) {
         leftId: Int = LEFT_SIDE_WIDGET_HOST_ID,
         rightId: Int = RIGHT_SIDE_WIDGET_HOST_ID
     ) {
-        mainHost = createHost(mainId)
-        leftHost = createHost(leftId)
-        rightHost = createHost(rightId)
+        center = lazy { createHost(mainId) }
+        left = lazy { createHost(leftId) }
+        right = lazy { createHost(rightId) }
     }
 
     private fun hasWidgetViews(host: AppWidgetHost) = host !is RecoverableWidgetHost || host.hasWidgetViews
@@ -5904,7 +6064,6 @@ fun DraggableQuickWidgetsContainer(
     // Default centers use measured widget frames within this pane.
     val measuredSizes = remember { mutableStateMapOf<String, IntSize>() }
 
-    // Calculate initial positions when all sizes are measured
     val initialPositions = remember { mutableStateMapOf<String, Offset>() }
 
     BoxWithConstraints(
@@ -5951,7 +6110,9 @@ fun DraggableQuickWidgetsContainer(
                             val insetY = edgeMarginPx.coerceAtMost(availableY / 2f)
                             val left = if (id == "battery") availableX - insetX else insetX
                             initialPositions[id] = Offset(left + size.width / 2f, insetY + size.height / 2f)
-                        } else if (initialPositions[id] == null) {
+                        } else {
+                            // The Inbox can join after the clock and date have settled.
+                            // Center all unsaved frames from the same measurements.
                             initialPositions[id] = Offset(containerWidthPx / 2f, currentY + size.height / 2f)
                         }
                     }
@@ -6040,10 +6201,15 @@ fun EffectTextBlock(
     angle: Float = 0f,
     radius: Float = 0f,
     shadowColor: Int = Color.Black.toArgb(),
-    glass: Boolean = false
+    glass: Boolean = false,
+    glassBackground: Color? = null,
+    glassFinish: WidgetGlassFinish = WidgetGlassFinish.Date,
 ) {
     val density = LocalDensity.current
-    val resolvedShadow = widgetShadowColor(color, Color(shadowColor)).let { it.copy(alpha = it.alpha * color.alpha) }
+    val colors = if (glass) remember(color, glassBackground, glassFinish) {
+        GlassTextColors(color, glassBackground, glassFinish)
+    } else null
+    val resolvedShadow = widgetShadowColor(colors?.ink ?: color, Color(shadowColor)).let { it.copy(alpha = it.alpha * color.alpha) }
     val shadowBlur = with(density) { 1.5.dp.toPx() }
     val shadowOffset = with(density) { .75.dp.toPx() }
     if (angle == 0f && radius == 0f) {
@@ -6055,7 +6221,7 @@ fun EffectTextBlock(
             shadow = if (resolvedShadow.alpha > 0f)
                 Shadow(resolvedShadow, Offset(0f, shadowOffset), shadowBlur) else null,
         )
-        if (glass) WidgetGlassText(text, color, style)
+        if (colors != null) WidgetGlassText(text, colors, style)
         else Text(text = text, color = color, style = style)
         return
     }
@@ -6118,12 +6284,9 @@ fun EffectTextBlock(
             this.color = color.toArgb()
             this.textAlign = android.graphics.Paint.Align.CENTER
             this.isAntiAlias = true
-            setShadowLayer(shadowBlur,
-                0f,
-                shadowOffset,
-                resolvedShadow.toArgb()
-            )
-            if (resolvedShadow.alpha == 0f) clearShadowLayer()
+            if (resolvedShadow.alpha > 0f)
+                setShadowLayer(shadowBlur, 0f, shadowOffset, resolvedShadow.toArgb())
+            else clearShadowLayer()
         }
 
         // Center the arc in the new dynamic size
@@ -6161,28 +6324,27 @@ fun EffectTextBlock(
             // Rotate around the calculated center
             nativeCanvas.rotate(angle, cx, cy)
 
-            fun glassShader(rim: Boolean): android.graphics.Shader {
-                val stops = widgetGlassStops(color, rim)
+            fun glassShader(stops: Array<Pair<Float, Color>>): android.graphics.Shader {
                 return android.graphics.LinearGradient(
                     0f, cy - textHeight / 2, 0f, cy + textHeight / 2,
-                    stops.map { it.second.toArgb() }.toIntArray(),
-                    stops.map { it.first }.toFloatArray(),
+                    IntArray(stops.size) { stops[it].second.toArgb() },
+                    FloatArray(stops.size) { stops[it].first },
                     android.graphics.Shader.TileMode.CLAMP,
                 )
             }
             // The shader already carries the user's opacity; do not multiply it twice.
             if (glass) paint.alpha = 255
-            paint.shader = if (glass) glassShader(false) else null
-            nativeCanvas.drawTextOnPath(text, path, 0f, vOffsetCorrection, paint)
-            if (glass) {
-                paint.clearShadowLayer()
+            if (colors != null) {
                 paint.style = android.graphics.Paint.Style.STROKE
                 paint.strokeWidth = .65.dp.toPx()
-                paint.shader = glassShader(true)
+                paint.shader = glassShader(colors.rim)
                 nativeCanvas.drawTextOnPath(text, path, 0f, vOffsetCorrection, paint)
+                paint.clearShadowLayer()
                 paint.style = android.graphics.Paint.Style.FILL
-                paint.shader = null
             }
+            paint.shader = colors?.let { glassShader(it.fill) }
+            nativeCanvas.drawTextOnPath(text, path, 0f, vOffsetCorrection, paint)
+            paint.shader = null
 
             nativeCanvas.restore()
         }

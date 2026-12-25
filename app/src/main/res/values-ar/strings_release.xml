@@ -343,4 +343,9 @@
     <string name="backup_error_access">ولم يسمح له بالدخول. انقر على الملف أو المجلد مرة أخرى وسمحوا للوصول.</string>
     <string name="weather_enable_location">تفعيل الموقع الجغرافي</string>
     <string name="weather_location_unavailable">الموقع الجغرافي غير متاح</string>
+    <string name="notification_access_prompt_title">لا تفوّت أي إشعار</string>
+    <string name="notification_access_prompt_body">اسمح لتطبيق Comfer بقراءة إشعاراتك لعرضها على الشاشة الرئيسية وإظهار شارات التطبيقات وإدارة الإشعارات في صندوق الوارد. اختر Comfer في إعدادات Android وفعّل الوصول إلى الإشعارات.</string>
+    <string name="notification_access_enable">تفعيل الوصول</string>
+    <string name="notification_access_later">ربما لاحقًا</string>
+    <string name="weather_setup_body">اعرض درجة الحرارة الحالية على الشاشة الرئيسية. يستخدم Comfer موقعك التقريبي للحصول على الطقس المحلي من Open-Meteo.</string>
 </resources>

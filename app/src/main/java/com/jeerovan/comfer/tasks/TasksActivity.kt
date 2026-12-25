@@ -86,9 +86,6 @@ import com.jeerovan.comfer.notifications.reachableHeightDp
 import com.jeerovan.comfer.ui.theme.ComferTheme
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.conflate
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.merge
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.serialization.encodeToString
 import java.time.*
@@ -101,7 +98,11 @@ class TasksActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val shared = if (intent.action == Intent.ACTION_SEND) intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.take(100000) else null
-        setContent { ComferTheme { TasksScreen(::finish, shared, intent.getStringExtra("task"), intent.getBooleanExtra("add", false), intent.getBooleanExtra("complete", false), intent.getBooleanExtra("star", false), if(intent.hasExtra("day")) intent.getLongExtra("day", 0) else null) } }
+        setContent { ComferTheme { if (com.jeerovan.comfer.WorkspaceRemoval.locked) {
+                com.jeerovan.comfer.WorkspaceRemoval.Notice(::finish)
+                return@ComferTheme
+            }
+TasksScreen(::finish, shared, intent.getStringExtra("task"), intent.getBooleanExtra("add", false), intent.getBooleanExtra("complete", false), intent.getBooleanExtra("star", false), if(intent.hasExtra("day")) intent.getLongExtra("day", 0) else null) } }
     }
     companion object {
         fun open(context: Context, task: String? = null): Boolean {
@@ -130,20 +131,19 @@ internal fun TasksScreen(onFinish: () -> Unit, shared: String? = null, initialTa
     }
     if (com.jeerovan.comfer.BuildConfig.COMFER_TASK_SYNC) {
         LaunchedEffect(lifecycle) {
-            val app=context.applicationContext
-            val enrollment=com.jeerovan.comfer.LauncherEnrollment(app,com.jeerovan.comfer.PlayBillingAccount(app))
+            val app = context.applicationContext as com.jeerovan.comfer.ComferApp
             lifecycle.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
-                val foreground=flow { while(true) { emit(Unit);delay(120000) } }
-                merge(foreground,TaskStore.localChanges).conflate().collect {
-                    try { enrollment.syncEnrolledTasks() }
-                    catch (e:kotlinx.coroutines.CancellationException) { throw e }
-                    catch (_:Exception) { /* Local tasks and any frozen operation remain available for retry. */ }
+                while (true) {
+                    app.requestTaskSync()
+                    delay(120000)
                 }
             }
         }
     }
     val state by TaskStore.state.collectAsState()
     var ready by remember { mutableStateOf(false) }
+    var loadAttempt by remember { mutableIntStateOf(0) }
+    var openErrorRes by remember { mutableStateOf<Int?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var route by rememberSaveable { mutableStateOf("browse") }
@@ -241,11 +241,23 @@ internal fun TasksScreen(onFinish: () -> Unit, shared: String? = null, initialTa
         if(item.seriesId != null || state.tasks.any { it.parentId == item.id }) { menuId = item.id; confirmation = if(item.seriesId != null) "deleteScope" else "delete" }
         else mutate(deletion = true) { it.deleteTask(item.id) }
     }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(loadAttempt) {
         try {
             TaskStore.initialize(context)
             TaskStore.change(context, null, authored = null) { it.materialize() }
-            ready = true
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            openErrorRes = if (failure is TaskStorage.LibraryUnavailable) {
+                R.string.tasks_component_unavailable
+            } else {
+                R.string.tasks_open_failed
+            }
+            return@LaunchedEffect
+        }
+        if (loadAttempt > 0) TaskReminders.request(context)
+        ready = true
+        try {
             if (draft == null && shared != null) { edit(TaskItem(listId = TaskStore.state.value.preferences.selectedList, title = shared.lineSequence().firstOrNull().orEmpty().take(2000), notes = shared)) }
             else if (draft == null && initialTask != null) TaskStore.state.value.tasks.find { it.id == initialTask }?.let {
                 if(confirmComplete && it.completedAt == null) { menuId = it.id; confirmation = "complete" } else edit(it)
@@ -268,7 +280,7 @@ internal fun TasksScreen(onFinish: () -> Unit, shared: String? = null, initialTa
             "listActions" -> "browse"
             "reorderLists" -> "manage"
             "listName" -> if(listId.isEmpty()) { sheet = "choose"; "browse" } else "listActions"
-            "destination" -> if(deletingList) "deleteList" else "listActions"
+            "destination" -> if (deletingList) { sheet = "listActions"; confirmation = "deleteList"; "browse" } else "listActions"
             "deleteList" -> "listActions"
             "reviewMove" -> "destination"
             "manage" -> { sheet = "choose"; "browse" }
@@ -301,7 +313,22 @@ internal fun TasksScreen(onFinish: () -> Unit, shared: String? = null, initialTa
                 "destination" -> R.string.tasks_move_to; "reviewMove" -> R.string.tasks_move; "deleteList" -> R.string.tasks_delete_list
                 "reorderLists" -> R.string.tasks_manual; else -> R.string.tasks_title
             }), Modifier.padding(16.dp), style = MaterialTheme.typography.titleLarge)
-            if (!ready) { Text(stringResource(R.string.tasks_loading), Modifier.padding(24.dp)); return@Column }
+            if (!ready) {
+                val message = openErrorRes
+                if (message != null) {
+                    Column(
+                        Modifier.fillMaxSize().padding(24.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.Bottom)
+                    ) {
+                        Text(stringResource(message), Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()))
+                        Button(
+                            onClick = { openErrorRes = null; loadAttempt++ },
+                            modifier = Modifier.fillMaxWidth().testTag("tasks-storage-retry")
+                        ) { Text(stringResource(R.string.module_retry)) }
+                    }
+                } else Text(stringResource(R.string.tasks_loading), Modifier.padding(24.dp))
+                return@Column
+            }
             if (route == "edit" && draft != null) {
                 key(editingId) {
                     TaskEditor(taskJson.decodeFromString(draft!!), state, busy, onCancel = { confirmation = "discard" }, onClose = { draft = null; route = "browse" }, onDraft = {
@@ -486,7 +513,7 @@ internal fun TasksScreen(onFinish: () -> Unit, shared: String? = null, initialTa
                         "reviewMove" -> {
                             Text(stringResource(R.string.tasks_review_move, state.lists.find { it.id == destination }?.name.orEmpty()))
                             Text(stringResource(R.string.tasks_move_count, listName, state.tasks.count { it.listId == listId }))
-                            Button(enabled = !busy, onClick = { mutate("browse") { it.moveList(listId, destination, deletingList) } }) { Text(stringResource(R.string.tasks_move)) }
+                            Button(enabled = !busy, onClick = { mutate("browse", deletion = deletingList) { it.moveList(listId, destination, deletingList) } }) { Text(stringResource(R.string.tasks_move)) }
                         }
                         "reorderLists" -> {
                           listOrder.mapNotNull { id -> state.lists.find { it.id == id } }.forEachIndexed { index, list ->
@@ -598,7 +625,15 @@ internal fun TasksScreen(onFinish: () -> Unit, shared: String? = null, initialTa
             "discard" -> R.string.tasks_discard; "complete" -> R.string.tasks_complete_children; "clear" -> R.string.tasks_clear_review; "deleteScope" -> R.string.tasks_scope; else -> R.string.tasks_delete
         })) }, text = { if (kind == "delete" || kind == "deleteList") Column {
             Text(stringResource(R.string.tasks_review_delete, if(kind == "deleteList") listName else menu?.title.orEmpty()))
-            if(kind == "deleteList") Text(stringResource(R.string.tasks_move_count, listName, state.tasks.count { it.listId == listId }))
+            if (kind == "deleteList") {
+                Text(stringResource(R.string.tasks_move_count, listName, state.tasks.count { it.listId == listId }))
+                TextButton(enabled = !busy && state.lists.size > 1, onClick = {
+                    confirmation = null
+                    sheet = null
+                    deletingList = true
+                    route = "destination"
+                }) { Text(stringResource(R.string.tasks_move_delete)) }
+            }
         } }, confirmButton = {
             TextButton(enabled = !busy, onClick = { when(kind) {
                 "discard" -> { draft = null; route = "browse"; confirmation = null }

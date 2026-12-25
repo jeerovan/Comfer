@@ -17,6 +17,8 @@
     <string name="close">Fechar</string>
     <string name="applications">Apps</string>
     <string name="contacts">Contatos</string>
+    <string name="contacts_empty">Nenhum contato</string>
+    <string name="contacts_unavailable">Contatos indisponíveis</string>
     <string name="search">Pesquisar</string>
 
     <string name="requires_contact_permission">
@@ -317,6 +319,7 @@
     <string name="show_hide_status_bar">Mostrar/Ocultar barra de status</string>
     <string name="more_from_jeerovan">Mais aplicativos da Jeerovan</string>
     <string name="parcel_party_subtitle">Você gosta de quebra-cabeças?</string>
+    <string name="panic_rush_subtitle">Consegue se equilibrar em uma roda só?</string>
     <string name="fife_subtitle">Armazenamento em nuvem criptografado</string>
     <string name="scroll_speed">Velocidade de rolagem</string>
     <string name="title_glass_effect">Efeito de vidro</string>

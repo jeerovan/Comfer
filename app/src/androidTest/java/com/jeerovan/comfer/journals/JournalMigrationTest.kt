@@ -16,6 +16,8 @@ class JournalMigrationTest {
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
 
     @Test fun playStoreSchemaUpgradePreservesContent() = verifyUpgrade(5)
+    @Test fun protectedUploadSchemaUpgradePreservesContent() = verifyUpgrade(11)
+    @Test fun previousJournalReaderUpgradePreservesContent() = verifyUpgrade(10)
     @Test fun existingSyncCandidateUpgradePreservesContent() = verifyUpgrade(6)
     @Test fun version4UpgradePreservesContentAndCanReopen() = verifyUpgrade(4)
     @Test fun version1UpgradePreservesContent() = verifyUpgrade(1)
@@ -144,7 +146,7 @@ class JournalMigrationTest {
             repeat(2) {
                 val room = JournalDatabase.open(context, file.absolutePath).also { it.cipher = cipher }
                 try {
-                    assertEquals(7, room.openHelper.writableDatabase.version)
+                    assertEquals(12, room.openHelper.writableDatabase.version)
                     val dao = room.dao()
                     val entry = dao.entry("entry")!!
                     assertEquals("Private old entry", entry.text)

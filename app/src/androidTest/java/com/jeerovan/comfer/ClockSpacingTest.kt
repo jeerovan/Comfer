@@ -180,7 +180,7 @@ class ClockSpacingTest(private val direction: LayoutDirection) {
         for (face in listOf(Typeface.DEFAULT, Typeface.create("serif", Typeface.BOLD_ITALIC))) {
             val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = face; textSize = 180f }
             for (value in listOf("11:88", "١١:٨٨", "11 88", "1234", "١٢٣٤")) {
-                val plan = measureClockLine(value, paint, 2f, 0f, 0f)
+                val plan = ClockLineMeasurer(paint).measure(value, 2f, 0f, 0f)
                 if (value.all(Char::isDigit)) {
                     val steps = plan.geometry.glyphs.zipWithNext { a, b -> b.x - a.x }
                     assertEquals("Mixed-width numerals keep uniform slots", steps.min(), steps.max(), .01f)
@@ -207,7 +207,7 @@ class ClockSpacingTest(private val direction: LayoutDirection) {
                         verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.testTag("reference").padding(8.dp)) {
                             EffectTextBlock(digit, 80.sp, color,
-                                shadowColor = shadow.toArgb(), glass = true)
+                                shadowColor = shadow.toArgb(), glass = true, glassFinish = WidgetGlassFinish.Clock)
                         }
                         Box(Modifier.testTag("clock").padding(8.dp)) {
                             ClockText(digit, 1, 80.sp, color, shadowColor = shadow, glass = true)

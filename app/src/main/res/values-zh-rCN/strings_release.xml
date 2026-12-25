@@ -343,4 +343,9 @@
     <string name="guide_last_refresh_label">上次成功刷新</string>
     <string name="weather_enable_location">开启位置信息</string>
     <string name="weather_location_unavailable">无法获取位置</string>
+    <string name="notification_access_prompt_title">不错过任何通知</string>
+    <string name="notification_access_prompt_body">允许 Comfer 读取通知，即可在主屏幕上查看通知和应用角标，并在收件箱中管理通知。在 Android 设置中选择 Comfer，然后开启通知使用权。</string>
+    <string name="notification_access_enable">开启访问权限</string>
+    <string name="notification_access_later">以后再说</string>
+    <string name="weather_setup_body">在主屏幕上查看当前气温。Comfer 使用您的大致位置从 Open-Meteo 获取当地天气信息。</string>
 </resources>

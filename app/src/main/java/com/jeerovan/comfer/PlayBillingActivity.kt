@@ -49,6 +49,7 @@ internal class PlayBillingModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try { sdkLock.withLock { action() } }
             catch (e: CancellationException) { throw e }
+            catch (_: HomeSwitchPending) { HomeSwitchActivity.start(getApplication()) }
             catch (_: BillingSignInRequired) {
                 sessionChecked=true; signedIn=false; subscribed=null; offer=null; price=null; codeSent=false
             } catch (e: BillingResponse) {
@@ -75,10 +76,14 @@ internal class PlayBillingModel(app: Application) : AndroidViewModel(app) {
         check(client.appUserID == id)
         return client
     }
+    private suspend fun refreshCoverage() {
+        subscribed=account.refresh()
+        if (subscribed == true) (getApplication<Application>() as? ComferApp)?.requestWorkspaceSync()
+    }
     private suspend fun load() {
         val client=sdk()
         offer=null; price=null
-        subscribed=account.refresh()
+        refreshCoverage()
         if (subscribed != true) {
             val pkg=client.awaitOfferings().current?.annual
             if (pkg == null || pkg.product.id != "comfer_pro_1:yearly") {
@@ -96,12 +101,12 @@ internal class PlayBillingModel(app: Application) : AndroidViewModel(app) {
         val client=sdk()
         val selected=offer ?: return@runAction
         client.awaitPurchase(PurchaseParams.Builder(activity,selected).build())
-        subscribed=account.refresh()
+        refreshCoverage()
         if (subscribed != true) message=R.string.billing_pending
     }
     fun restore() = runAction {
         sdk().awaitRestore()
-        subscribed=account.refresh()
+        refreshCoverage()
         if (subscribed != true) message=R.string.billing_no_purchase
     }
 }

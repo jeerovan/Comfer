@@ -461,4 +461,6 @@
     <string name="tasks_reorder_hint">कार्य को पकड़े रखें, फिर उसे फिर से अनुक्रमित करने के लिए खींच लें.</string>
     <string name="tasks_list_hint">सूची का नाम बदलने या मिटाने के लिए कार्य सूची नाम पर टैप करें.</string>
     <string name="module_purple">बैंगनी</string>
+    <string name="tasks_open_failed">कार्य नहीं खुल सके। फ़ोन अनलॉक करें और खाली जगह की जाँच करें। आपके सहेजे गए कार्य रीसेट नहीं किए गए हैं।</string>
+    <string name="tasks_component_unavailable">कार्यों के लिए ज़रूरी एक घटक उपलब्ध नहीं है। Google Play पर Comfer का अपडेट देखें। ऐप का डेटा न मिटाएँ।</string>
 </resources>

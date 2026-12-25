@@ -1,8 +1,23 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
     <application android:label="Comfer Notification Test" tools:replace="android:label">
+        <provider android:name=".WidgetImageFixtureProvider"
+            android:authorities="${applicationId}.widgetimage"
+            android:process=":widget_image" android:exported="false" />
+        <service android:name=".QuotaFixtureService" android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
         <provider android:name="com.google.firebase.provider.FirebaseInitProvider"
             tools:node="remove" />
+        <receiver android:name="com.jeerovan.comfer.RestoreFixtureProvider"
+            android:enabled="${restoreWidgetFixture}" android:exported="false" android:label="Restore fixture">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider"
+                android:resource="@xml/restore_fixture_widget" />
+        </receiver>
+        <activity android:name="com.jeerovan.comfer.RestoreFixtureConfiguration"
+            android:exported="false" />
         <receiver android:name="com.jeerovan.comfer.AnrFixtureWidgetProvider"
             android:exported="false">
             <intent-filter>
@@ -14,6 +29,17 @@
         <activity android:name="com.jeerovan.comfer.MainActivity" android:exported="true">
             <intent-filter tools:node="removeAll" />
         </activity>
+        <!-- Opt in only for disposable launchers exercising Android's wallpaper service. -->
+        <activity-alias android:name="com.jeerovan.comfer.LayoutTestHome"
+            android:enabled="${qaHomeRole}"
+            android:targetActivity="com.jeerovan.comfer.MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.HOME" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity-alias>
         <activity-alias android:name="com.jeerovan.comfer.NotificationTestInbox"
             android:targetActivity="com.jeerovan.comfer.notifications.NotificationInboxActivity"
             android:exported="true">

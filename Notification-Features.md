@@ -4,6 +4,12 @@ Current source reference, 13 September 2026. This document describes the impleme
 
 ## Entry and navigation
 
+**Home onboarding, 22 December 2026.** The last Home hint demonstrates a continuous swipe down and back up. Trying it opens the Inbox. If the hint expires after five seconds, the user stays on Home. On either path, Comfer offers notification access once if it is missing. The prompt explains the Home notification row, app badges and Inbox. Back or **Maybe later** dismisses it. Users who already completed the hint keep their progress.
+
+**Enable access** opens Comfer’s notification listener page where supported. On older devices or when that page is unavailable, select **Comfer** in Android’s notification access list. A user who skips this step can open the Inbox and choose **Notification access** later.
+
+**Weather widget.** Comfer offers Weather once on Home after the notification guide and access step finish, including when access was already granted or skipped. If you opened the Inbox, you can keep using it. Return Home to see the offer. If the guide timed out on Home, the offer follows the access step there. Comfer skips this offer when Weather is already enabled or custom widgets replace the built-in ones. **Add widget** starts the usual approximate location setup. **Maybe later** or Back leaves Weather off without asking for location. Manual access to notification settings does not restart onboarding.
+
 The home notification row opens the All apps inbox as one tap target. Its notification small icons and overflow indicator are display-only. It supports horizontal and vertical layouts, the configured icon size/color, and an optional border. Pinned apps appear first. An inbox icon occupies the row when there are no active app groups. The entry is hidden only when notification access is absent and notification setup has never been completed.
 
 The bottom navigation contains **All apps**, **Saved**, and **Settings**. All apps is the live Android notification view; Saved contains eligible local history copies. Notification settings contains grouped/chronological view choices, Pause/Resume automation, Quiet hours, Filters, History, and Connection and privacy.
@@ -41,7 +47,9 @@ Changed or removed records, connection loss, or a new listener session invalidat
 
 Opening first uses the current content intent. A missing or cancelled intent falls back to launching the source app in the current profile. Cross-profile fallback is unavailable.
 
-When history is enabled and the record is eligible for capture, Comfer saves the copy before opening. If that save fails, the open operation stops with feedback. Otherwise it launches first, then requests dismissal of that same live record if it is eligible. A failed launch does not trigger dismissal. A successful launch with a failed dismissal reports that the notification could not be dismissed. Opening protected or non-clearable notifications does not cancel them.
+When history is enabled, Comfer saves an eligible copy before opening. If saving fails, Comfer stops and shows an error. If the open request fails, Comfer leaves the notification alone. Once Android accepts the request, Comfer asks it to dismiss the same live notification if it is still eligible. Comfer reports a failed dismissal and leaves protected or non-clearable notifications alone.
+
+A phone can accept an open request and still prevent the app from appearing. In that case the notification can disappear from the live inbox. If a copy is available in Saved, tap it to open the source app.
 
 Manual dismissal targets individual keys; bulk dismissal requires confirmation and validates each selected record. A dismissal request is not treated as proof that Android has removed the record. A swiped card returns if the request fails or removal is not observed after the recovery delay.
 
@@ -141,6 +149,8 @@ The inbox provides accessible text/progress and the source open action. It has n
 Behavior depends on notifications Android delivers, source-app actions, profile access, and device DND/alarm behavior. A successful platform request is not a guarantee of its eventual effect.
 
 ## Source and verification references
+
+- [Home guide order](app/src/main/java/com/jeerovan/comfer/HomeGestureGuide.kt), [access prompt and settings routing](app/src/main/java/com/jeerovan/comfer/notifications/NotificationAccessPrompt.kt), [Home and Inbox tests](app/src/androidTest/java/com/jeerovan/comfer/InboxGuideHomeRoutingTest.kt)
 
 - [Inbox, home entry, actions, and navigation](app/src/main/java/com/jeerovan/comfer/notifications/NotificationInboxActivity.kt)
 - [Listener and action lifecycle](app/src/main/java/com/jeerovan/comfer/MyNotificationListenerService.kt)

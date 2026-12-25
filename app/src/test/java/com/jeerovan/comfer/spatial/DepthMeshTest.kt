@@ -7,6 +7,17 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 class DepthMeshTest {
+    @Test fun tiltOnlyKeepsTheCenteredCropWithThreePercentExtraOnEachEdge() {
+        val mesh = DepthMesh(1, 1, FloatArray(4) { 1f })
+        for ((w, h) in listOf(720 to 1520, 1520 to 720, 600 to 600)) {
+            val v = mesh.project(w.toFloat(), h.toFloat(), w, h, 0f, 0f)
+            assertEquals("Tilt-only left edge", -0.03f * w, v[0], 0.001f)
+            assertEquals(-0.03f * h, v[1], 0.001f)
+            assertEquals(1.03f * w, v[6], 0.001f)
+            assertEquals(1.03f * h, v[7], 0.001f)
+        }
+    }
+
     @Test fun wholePictureOrbitKeepsOriginalPeriodAndTravel() {
         for ((seconds, expected) in listOf(0.0 to (0.08f to 0f),
             15.0 to (0f to 0.08f), 30.0 to (-0.08f to 0f), 45.0 to (0f to -0.08f))) {
@@ -19,11 +30,12 @@ class DepthMeshTest {
 
     @Test fun orbitMovesEveryVertexEquallyWhilePreservingDepthParallax() {
         val mesh = DepthMesh(1, 1, floatArrayOf(0f, 1f, 0f, 1f))
-        val tiltOnly = mesh.project(1000f, 2000f, 1000, 2000, 1f, -1f).copyOf()
-        val combined = mesh.project(1000f, 2000f, 1000, 2000, 1f, -1f, 0.08f, -0.08f)
+        val centeredOrbit = mesh.project(1000f, 2000f, 1000, 2000, 1f, -1f, 0f to 0f).copyOf()
+        assertEquals(-120f + 6f, centeredOrbit[0], 0.001f)
+        val combined = mesh.project(1000f, 2000f, 1000, 2000, 1f, -1f, 0.08f to -0.08f)
         for (i in 0..3) {
-            assertEquals(80f, combined[2*i]-tiltOnly[2*i], 0.001f)
-            assertEquals(-160f, combined[2*i+1]-tiltOnly[2*i+1], 0.001f)
+            assertEquals(80f, combined[2*i]-centeredOrbit[2*i], 0.001f)
+            assertEquals(-160f, combined[2*i+1]-centeredOrbit[2*i+1], 0.001f)
         }
     }
 
@@ -41,11 +53,13 @@ class DepthMeshTest {
             val mesh = DepthMesh(1, 1, FloatArray(4) { 1f })
             for (x in listOf(-1f, 1f)) for (y in listOf(-1f, 1f)) {
                 // Both effects push toward the same edge: stricter than the circular orbit.
-                val v = mesh.project(width, height, 760, 1644, x, y, x*0.08f, y*0.08f)
-                assertTrue(v[0] < 0 && v[1] < 0)
-                assertTrue(v[2] > width && v[3] < 0)
-                assertTrue(v[4] < 0 && v[5] > height)
-                assertTrue(v[6] > width && v[7] > height)
+                for (orbit in listOf(null, x * 0.08f to y * 0.08f)) {
+                    val v = mesh.project(width, height, 760, 1644, x, y, orbit)
+                    assertTrue(v[0] < 0 && v[1] < 0)
+                    assertTrue(v[2] > width && v[3] < 0)
+                    assertTrue(v[4] < 0 && v[5] > height)
+                    assertTrue(v[6] > width && v[7] > height)
+                }
             }
         }
     }

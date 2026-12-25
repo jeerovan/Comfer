@@ -19,8 +19,8 @@ internal suspend fun discoverPublishedNotes(notes: NotesStore, initial: NoteMerg
     var bootstrapped=false
     fun base()=JSONObject().put("version",1).put("generation",scope.generation)
     fun apply(next:String?, heads:List<MergeNoteHead>, removed:Map<String,Long> = emptyMap(),
-              orders:Map<String,NoteGroupOrder> = emptyMap()) {
-        verified { notes.discoverNotes(position,next,heads,removed,orders) }
+              orders:Map<String,NoteGroupOrder> = emptyMap(), deletions:Map<String,Pair<NoteEdit,String>> = emptyMap()) {
+        verified { notes.discoverNotes(position,next,heads,removed,orders,deletions) }
         position=position.copy(discoveryReady=true,discoveryCursor=next)
     }
     fun bootstrap() {
@@ -61,6 +61,7 @@ internal suspend fun discoverPublishedNotes(notes: NotesStore, initial: NoteMerg
         val candidates=mutableListOf<String>()
         val linkedChanges=mutableListOf<MergeNoteHead>()
         val tombstones=mutableMapOf<String,Long>()
+        val markers=mutableMapOf<String,Pair<NoteEdit,String>>()
         for (i in 0 until members.length()) {
             val member=members.getJSONObject(i)
             val wire=member.getString("id")
@@ -79,6 +80,7 @@ internal suspend fun discoverPublishedNotes(notes: NotesStore, initial: NoteMerg
                 "delete" -> {
                     val revision=member.getString("revision").toLong()
                     check(!member.has("envelope") && revision>1)
+                    reader.openDeletion(member,operation)?.let { markers[wire]=it }
                     tombstones[wire]=revision
                 }
                 else -> error("Unsupported note change")
@@ -108,7 +110,8 @@ internal suspend fun discoverPublishedNotes(notes: NotesStore, initial: NoteMerg
         val removed=if (tombstones.isEmpty()) emptyMap() else notes.dao.allSyncHeads()
             .filter { it.scope==initial.scope && it.cloudRevision>0 }
             .mapNotNull { head -> tombstones[reader.wireId(head.noteId)]?.let { head.noteId to it } }.toMap()
-        apply(next,current(candidates)+linkedChanges,removed,orders)
+        apply(next,current(candidates)+linkedChanges,removed,orders,
+            removed.keys.mapNotNull { id -> markers[reader.wireId(id)]?.let { id to it } }.toMap())
         if(!more) return false
     }
 }

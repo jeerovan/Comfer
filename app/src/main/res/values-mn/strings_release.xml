@@ -343,4 +343,9 @@
     <string name="guide_last_refresh_label">Сүүлд шинэчилсэн</string>
     <string name="weather_enable_location">Байршлыг асаах</string>
     <string name="weather_location_unavailable">Байршил тодорхойгүй</string>
+    <string name="notification_access_prompt_title">Мэдэгдэл бүү алдаарай</string>
+    <string name="notification_access_prompt_body">Comfer-д мэдэгдэл унших эрх олговол нүүр дэлгэц дээр мэдэгдэл болон аппын тэмдгийг харж, ирсэн мэдэгдлээ удирдах боломжтой. Android-ын тохиргооноос Comfer-г сонгоод мэдэгдэлд хандах эрхийг нээнэ үү.</string>
+    <string name="notification_access_enable">Хандах эрх олгох</string>
+    <string name="notification_access_later">Дараа</string>
+    <string name="weather_setup_body">Нүүр дэлгэц дээр одоогийн температурыг хараарай. Comfer нь таны ойролцоо байршлыг ашиглан Open-Meteo-оос орон нутгийн цаг агаарын мэдээлэл авдаг.</string>
 </resources>

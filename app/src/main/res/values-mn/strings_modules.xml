@@ -461,4 +461,6 @@
     <string name="tasks_reorder_hint">Даалгаврыг барьж, дараа нь зөөж эрэмбэлэх</string>
     <string name="tasks_list_hint">Тохиргооны жагсаалтыг нэрийг нь өөрчилж эсвэл устгахын тулд жагсаалтын нэрийг дарна уу.</string>
     <string name="module_purple">Нил ягаан</string>
+    <string name="tasks_open_failed">Даалгаврыг нээж чадсангүй. Утасныхаа түгжээг тайлж, сул зайг шалгана уу. Хадгалсан даалгаврыг анхны төлөвт оруулаагүй.</string>
+    <string name="tasks_component_unavailable">Даалгаварт шаардлагатай бүрэлдэхүүн хэсгийг ашиглах боломжгүй байна. Google Play дээр Comfer-ийн шинэчлэлт байгаа эсэхийг шалгана уу. Аппын өгөгдлийг бүү устгаарай.</string>
 </resources>

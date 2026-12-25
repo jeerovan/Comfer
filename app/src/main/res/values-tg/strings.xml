@@ -17,6 +17,8 @@
     <string name="close">Пӯшидан</string>
     <string name="applications">Барномаҳо</string>
     <string name="contacts">Тамосҳо</string>
+    <string name="contacts_empty">Мухотиб нест</string>
+    <string name="contacts_unavailable">Мухотибон дастрас нестанд</string>
     <string name="search">Ҷустуҷӯ</string>
 
     <string name="requires_contact_permission">
@@ -319,6 +321,7 @@
     <string name="show_hide_status_bar">Нишон додан/Пинҳон кардани сатри ҳолат</string>
     <string name="more_from_jeerovan">Барномаҳои дигари Jeerovan</string>
     <string name="parcel_party_subtitle">Оё ба шумо муаммоҳо маъқуланд?</string>
+    <string name="panic_rush_subtitle">Метавонед дар як чарх мувозинатро нигоҳ доред?</string>
     <string name="fife_subtitle">Анбори абрии рамзгузоришуда</string>
     <string name="scroll_speed">Суръати паймоиш</string>
     <string name="title_glass_effect">Таъсири шишагӣ</string>

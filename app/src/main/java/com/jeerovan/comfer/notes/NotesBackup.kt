@@ -24,7 +24,8 @@ import javax.crypto.spec.SecretKeySpec
 @Serializable data class NotesLocalRow(val id:String,val payload:String,val protected:Boolean=false,val revision:Long=0,val notebook:String="",val deletedAt:Long?=null,val noteId:String="",val authoredEdit:String?=null,val creationScope:String?=null)
 @Serializable data class NotesLocalHead(val scope:String,val noteId:String,val revision:Long,val hash:String,val pending:String?=null)
 @Serializable data class NotesLocalPhoto(val id:String,val noteId:String?,val draftId:String?,val payload:String)
-@Serializable data class NotesLocalSnapshot(val notes:List<NotesLocalRow>,val drafts:List<NotesLocalRow>,val labels:List<NotesLocalRow>,val state:NotesLocalRow?,val generation:Long=0,val keyGeneration:String="",val heads:List<NotesLocalHead> = emptyList(),val rankFloor:Long? = null,val photos:List<NotesLocalPhoto> = emptyList())
+@Serializable data class NotesLocalAction(val key:String,val payload:String,val dirty:Boolean)
+@Serializable data class NotesLocalSnapshot(val notes:List<NotesLocalRow>,val drafts:List<NotesLocalRow>,val labels:List<NotesLocalRow>,val state:NotesLocalRow?,val generation:Long=0,val keyGeneration:String="",val heads:List<NotesLocalHead> = emptyList(),val rankFloor:Long? = null,val photos:List<NotesLocalPhoto> = emptyList(),val labelActions:List<NotesLocalAction> = emptyList())
 object NotesBackup {
     const val ENTRY="notes/content.bin"
     const val MAX_BYTES=128L*1024*1024
@@ -98,12 +99,15 @@ object NotesBackup {
             dao.drafts().map{NotesLocalRow(it.id,b64(it.payload),it.protected,it.revision,noteId=it.noteId,authoredEdit=it.authoredEdit?.let(::b64),creationScope=it.creationScope)},
             dao.labels().map{NotesLocalRow(it.id,b64(it.payload))},state?.let{NotesLocalRow("1",b64(it.payload),it.moduleLocked)},state?.generation?:0,state?.keyGeneration.orEmpty(),
             dao.allSyncHeads().map { NotesLocalHead(it.scope,it.noteId,it.cloudRevision,b64(it.payloadHash),it.pendingUpload?.let(::b64)) },state?.rankFloor,
-            dao.allPhotoIds().map { id -> requireNotNull(dao.photo(id)).let { NotesLocalPhoto(id,it.noteId,it.draftId,b64(it.payload)) } })
+            dao.allPhotoIds().map { id -> requireNotNull(dao.photo(id)).let { NotesLocalPhoto(id,it.noteId,it.draftId,b64(it.payload)) } },
+            dao.allLabelActions().map { NotesLocalAction(it.key,b64(it.payload),it.dirty) })
     }
     suspend fun restoreLocal(context:Context,snapshot:NotesLocalSnapshot) = restoreLocal(NotesDatabase.get(context),snapshot)
     internal suspend fun restoreLocal(db:NotesDatabase,snapshot:NotesLocalSnapshot)=db.withTransaction {
         val dao=db.dao();val generation=maxOf(snapshot.generation,dao.state()?.generation?:0)+1
         dao.clearOrderIntents();dao.clearNotes();dao.clearDrafts();dao.clearLabels();dao.clearState()
+        dao.clearLabelActions()
+        snapshot.labelActions.forEach { dao.putLabelAction(NoteLabelAction(it.key,bytes(it.payload),it.dirty)) }
         snapshot.notes.forEach{dao.put(NoteRow(it.id,bytes(it.payload),it.protected,it.revision,it.notebook,it.deletedAt,it.authoredEdit?.let(::bytes)))}
         snapshot.drafts.forEach{dao.putDraft(NoteDraftRow(it.id,it.noteId,bytes(it.payload),it.protected,it.revision,it.authoredEdit?.let(::bytes),it.creationScope))}
         snapshot.photos.forEach { dao.addPhoto(NotePhotoRow(it.id,it.noteId,it.draftId,bytes(it.payload))) }

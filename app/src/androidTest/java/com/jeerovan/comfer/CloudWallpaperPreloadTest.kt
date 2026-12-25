@@ -4,8 +4,10 @@ import android.app.Application
 import android.app.WallpaperManager
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.os.SystemClock
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewModelScope
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.work.WorkManager
 import com.jeerovan.comfer.spatial.LocalSpatialRepository
@@ -15,11 +17,22 @@ import com.jeerovan.comfer.spatial.spatialPreferences
 import com.jeerovan.comfer.utils.CommonUtil
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -162,6 +175,27 @@ class CloudWallpaperPreloadTest {
         assertFalse(File(context.noBackupFilesDir, "wallpaper-preload/scene/ready").exists())
     }
 
+    @Test fun firstPhotoReachesHomeWhileWallpaperWorkIsStillRunning() = fixture { preload ->
+        assertTrue(seed(preload))
+        PreferenceManager.setAutoWallpapers(context, true)
+        val model = withContext(Dispatchers.Main) {
+            MainViewModel(context.applicationContext as Application).apply { loadBackgroundData() }
+        }
+        try {
+            // The fixture owns the wallpaper coordinator, just like a worker finishing
+            // the 3D cache after publishing the photo and its palette.
+            assertNull(model.uiState.value.imagePath)
+            assertEquals(ImageWorkOutcome.SUCCESS, CommonUtil.refreshWallpaper(context))
+            val photo = requireNotNull(PreferenceManager.getBackgroundImagePath(context))
+            assertTrue(File(photo).isFile)
+            assertNotNull(PreferenceManager.getThemedColors(context).widgetBackdrop)
+            val visible = withTimeoutOrNull(5_000) { model.uiState.first { it.imagePath == photo } }
+            assertEquals("Home must receive the photo before the coordinator is released", photo, visible?.imagePath)
+        } finally {
+            model.viewModelScope.coroutineContext.job.cancelAndJoin()
+        }
+    }
+
     @Test fun optInAppliesCachedPhotoAndThreeDUsesPreparedAssetsOffline() = fixture { preload ->
         assertTrue(seed(preload))
         PreferenceManager.setAutoWallpapers(context, true)
@@ -188,6 +222,61 @@ class CloudWallpaperPreloadTest {
         val scene = LocalSpatialRepository.loadScene(ready.directory)
         try { assertEquals(Color.RED, scene.layers.single().bitmap.getPixel(0, 0)) }
         finally { scene.layers.forEach { it.bitmap.recycle() } }
+    }
+
+    @Test fun delayedEnqueueReleasesWorkerAndStillSchedulesAfterTimeout() = fixture {
+        val work = WorkManager.getInstance(context)
+        val name = "WallpaperSolarBoundary"
+        fun pending() = work.getWorkInfosForUniqueWork(name).get(10, TimeUnit.SECONDS)
+            .filterNot { it.state.isFinished }
+        // Startup requests a refresh asynchronously after marking itself ready.
+        // Drain that isolated work before testing KEEP with an empty queue.
+        withTimeout(10_000) {
+            do {
+                work.cancelUniqueWork(name).result.get(5, TimeUnit.SECONDS)
+                delay(100)
+            } while (pending().isNotEmpty())
+        }
+        assertTrue("Unexpected work before delay", pending().isEmpty())
+
+        // Hold only the isolated WorkManager queue. Use its real enqueue operation and database.
+        val executor = work.configuration.taskExecutor as ThreadPoolExecutor
+        val busy = CountDownLatch(executor.corePoolSize)
+        val release = CountDownLatch(1)
+        try {
+            repeat(executor.corePoolSize) {
+                executor.execute {
+                    busy.countDown()
+                    release.await(12, TimeUnit.SECONDS)
+                }
+            }
+            assertTrue("WorkManager queue not held", busy.await(5, TimeUnit.SECONDS))
+            coroutineScope {
+                val lane = Dispatchers.IO.limitedParallelism(1)
+                val started = CompletableDeferred<Long>()
+                val request = async(lane) {
+                    started.complete(SystemClock.elapsedRealtime())
+                    WallpaperScheduler.enqueue(context)
+                    SystemClock.elapsedRealtime()
+                }
+                val start = started.await()
+                val marker = async(lane) { SystemClock.elapsedRealtime() }
+                val markerMs = withTimeout(4_000) { marker.await() } - start
+                val waitMs = withTimeout(4_000) { request.await() } - start
+                val report = "markerMs=$markerMs waitMs=$waitMs"
+                instrumentation.sendStatus(2, android.os.Bundle().apply { putString("enqueueEvidence", report) })
+                assertTrue("Missing two-second enqueue deadline: $report", waitMs in 1_900L..3_500L)
+                assertTrue("Worker unavailable during enqueue: $report", markerMs < 1_000)
+            }
+        } finally {
+            release.countDown()
+        }
+        withTimeout(10_000) { while (pending().isEmpty()) delay(25) }
+        val late = pending().single()
+        assertTrue(ImageWorker::class.java.name in late.tags)
+        assertTrue(late.constraints.requiresBatteryNotLow())
+        WallpaperScheduler.enqueue(context)
+        assertEquals(late.id, pending().single().id)
     }
 
     @Test fun enablingAutoWallpapersRequestsImmediateWork() = fixture { preload ->

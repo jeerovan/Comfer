@@ -21,8 +21,16 @@ internal interface RootKeyWrapper {
 
 /** Only the 32-byte root is handled by Keystore. Its disk copy always needs device
  * authentication; plaintext key material lives only inside the unlocked app session. */
-internal class KeystoreRootKeyWrapper : RootKeyWrapper {
-    private val alias = "comfer.protection.root.v1"
+internal class KeystoreRootKeyWrapper(private val directory: File) : RootKeyWrapper {
+    private val alias by lazy {
+        val scope = File(directory, "protected-content.key.scope")
+        val legacy = "comfer.protection.root.v1"
+        if (!scope.exists()) legacy else {
+            val id = scope.readText(Charsets.US_ASCII)
+            check(id.matches(Regex("[a-f0-9]{64}"))) { "Invalid protected key scope" }
+            "$legacy.$id"
+        }
+    }
     private fun store() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
     override fun exists() = store().containsAlias(alias)
     private fun key(create: Boolean): SecretKey {

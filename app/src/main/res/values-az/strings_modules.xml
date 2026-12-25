@@ -461,4 +461,6 @@
     <string name="tasks_reorder_hint">İşi saxlayın, sonra onu yenidən sıralamaq üçün sürükləyin.</string>
     <string name="tasks_list_hint">İş siyahısının adını dəyişdirmək və ya silmək üçün iş siyahısının adını sıxın.</string>
     <string name="module_purple">Bənövşəyi</string>
+    <string name="tasks_open_failed">Tapşırıqlar açılmadı. Telefonun kilidini açın və boş yaddaş yerini yoxlayın. Saxlanmış tapşırıqlarınız sıfırlanmayıb.</string>
+    <string name="tasks_component_unavailable">Tapşırıqlar üçün lazım olan komponent əlçatan deyil. Google Play-də Comfer üçün yeniləmənin olub-olmadığını yoxlayın. Tətbiq məlumatlarını silməyin.</string>
 </resources>

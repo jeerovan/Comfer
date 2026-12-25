@@ -61,6 +61,10 @@ class NotesActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState);shareConsumed=savedInstanceState?.getBoolean("shareConsumed")?:false;enableEdgeToEdge()
         setContent { ComferTheme {
+if (com.jeerovan.comfer.WorkspaceRemoval.locked) {
+                com.jeerovan.comfer.WorkspaceRemoval.Notice(::finish)
+                return@ComferTheme
+            }
             val sensitive=blocked||model.sensitive
             SideEffect { if(sensitive)window.addFlags(WindowManager.LayoutParams.FLAG_SECURE) else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
             LaunchedEffect(Unit) { while(true){delay(1000);if(lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)&&!NotesSession.unlocked()&&model.sensitive&&!authenticating){model.background();resumeNotes()}} }
@@ -69,7 +73,7 @@ class NotesActivity : AppCompatActivity() {
     }
     override fun onResume(){super.onResume();com.jeerovan.comfer.ProtectionSession.enter(this)}
     // Wait until Activity/Fragment lifecycle dispatch has reached RESUMED before checking it.
-    override fun onPostResume(){super.onPostResume();if(!authenticating)resumeNotes()}
+    override fun onPostResume(){super.onPostResume();if(!authenticating && !com.jeerovan.comfer.WorkspaceRemoval.locked)resumeNotes()}
     override fun onPause(){if(!authenticating && model.ready)model.retry();super.onPause()}
     private val networks by lazy { getSystemService(ConnectivityManager::class.java) }
     private var validatedNetwork: Network? = null

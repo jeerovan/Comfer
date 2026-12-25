@@ -45,7 +45,13 @@ internal fun TaskSnapshot.applyScheduleRanges(root: String, edits: List<TaskSche
     val family = definitions.keys + baseline
     for (id in family) {
         val existing = seriesById[id]
-        val definition = definitions[id] ?: existing ?: continue
+        val saved = definitions[id] ?: existing ?: continue
+        // A range command owns the rule. A subsequent list move owns the location.
+        val definition = if (existing == null || existing === saved) saved else {
+            val list = taskJson.decodeFromString<TaskItem>(existing.template).listId
+            val original = taskJson.decodeFromString<TaskItem>(saved.template)
+            saved.copy(template = taskJson.encodeToString(original.copy(listId=list)))
+        }
         val template = taskJson.decodeFromString<TaskItem>(definition.template)
         val rule = taskJson.decodeFromString<TaskRepeat>(definition.rule)
         val anchor = LocalDate.ofEpochDay(requireNotNull(template.day))

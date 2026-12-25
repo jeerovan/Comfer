@@ -343,4 +343,9 @@
     <string name="guide_last_refresh_label">शेवटचे यशस्वी पुन्हदाखलन</string>
     <string name="weather_enable_location">स्थान सुरू करा</string>
     <string name="weather_location_unavailable">स्थान उपलब्ध नाही</string>
+    <string name="notification_access_prompt_title">कोणतीही सूचना चुकवू नका</string>
+    <string name="notification_access_prompt_body">होम स्क्रीनवर सूचना आणि अ‍ॅप बॅज पाहण्यासाठी व इनबॉक्समध्ये सूचना व्यवस्थापित करण्यासाठी Comfer ला तुमच्या सूचना वाचण्याची परवानगी द्या. Android सेटिंग्जमध्ये Comfer निवडा आणि सूचनांचा अ‍ॅक्सेस सुरू करा.</string>
+    <string name="notification_access_enable">अ‍ॅक्सेस सुरू करा</string>
+    <string name="notification_access_later">नंतर</string>
+    <string name="weather_setup_body">होम स्क्रीनवर सध्याचे तापमान पाहा. Open-Meteo वरून स्थानिक हवामानाची माहिती मिळवण्यासाठी Comfer तुमचे अंदाजे स्थान वापरते.</string>
 </resources>

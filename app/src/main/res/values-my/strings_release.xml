@@ -343,4 +343,9 @@
     <string name="guide_last_refresh_label">နောက်ဆုံး အောင်မြင်စွာ ပြန်ဆန်းစစ်ခြင်း</string>
     <string name="weather_enable_location">တည်နေရာ ဖွင့်ပါ</string>
     <string name="weather_location_unavailable">တည်နေရာ မရနိုင်ပါ</string>
+    <string name="notification_access_prompt_title">အသိပေးချက်များ မလွတ်စေရန်</string>
+    <string name="notification_access_prompt_body">ပင်မမျက်နှာပြင်တွင် အသိပေးချက်များနှင့် အက်ပ်သင်္ကေတပေါ်ရှိ အမှတ်အသားများကို ကြည့်ရန်၊ အဝင်စာပုံးတွင် အသိပေးချက်များကို စီမံရန် Comfer ကို အသိပေးချက်များ ဖတ်ခွင့်ပေးပါ။ Android ဆက်တင်များတွင် Comfer ကိုရွေးပြီး အသိပေးချက်များ ဝင်ကြည့်ခွင့်ကို ဖွင့်ပါ။</string>
+    <string name="notification_access_enable">ဝင်ကြည့်ခွင့် ဖွင့်ရန်</string>
+    <string name="notification_access_later">နောက်မှ</string>
+    <string name="weather_setup_body">ပင်မမျက်နှာပြင်တွင် လက်ရှိအပူချိန်ကို ကြည့်ပါ။ ဒေသတွင်း မိုးလေဝသအချက်အလက်များကို Open-Meteo မှ ရယူရန် Comfer က သင့်အနီးစပ်ဆုံး တည်နေရာကို အသုံးပြုသည်။</string>
 </resources>

@@ -55,7 +55,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 .distinctUntilChanged() // Critical: ignore unrelated DataStore updates
                 .collect { timestamp ->
                     Log.d("MainViewModel", "Wallpaper Updated At: $timestamp")
-                    loadBackgroundData()
+                    if (backgroundLoadJob?.isActive == true) {
+                        // The first refresh publishes the photo and palette before it finishes
+                        // caching 3D assets. Don't drop that event or start another refresh.
+                        val path = withContext(Dispatchers.IO) {
+                            PreferenceManager.getBackgroundImagePath(application)
+                        }
+                        if (path != null) _uiState.update { it.copy(imagePath = path) }
+                    } else {
+                        loadBackgroundData()
+                    }
                 }
         }
 
@@ -94,6 +103,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
         }
     }
+    internal suspend fun refreshRestoredHome() {
+        backgroundLoadJob?.join()
+        _uiState.update { it.copy(imagePath = null) }
+        loadBackgroundData()
+        reloadImagePath()
+    }
+
     fun reloadImagePath(): Job {
         // A slow power-service response from the previous stop belongs to that stop.
         wallpaperUnloadJob?.cancel()
@@ -167,7 +183,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         val filePath = PreferenceManager.getBackgroundImagePath(applicationContext)
                         if (filePath != null) {
                             val imageFile = File(filePath)
-                            setWallpaperThemedColors(applicationContext, imageFile)
+                            // A local photo has no cloud metadata. Refresh may already have
+                            // published its palette and the update that brought us here.
+                            if (!PreferenceManager.hasLocalPalette(applicationContext, imageFile)) {
+                                setWallpaperThemedColors(applicationContext, imageFile)
+                            }
                             // check if current image was already set as wallpaper
                             if (PreferenceManager.getAppliedWallpaperImage(applicationContext) != filePath){
                                 setWallpaper(applicationContext)
@@ -177,12 +197,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 } else {
-                    // Backfill older installations once, using the existing bounded decoder.
-                    if (PreferenceManager.getString(applicationContext, PreferenceManager.WALLPAPER_GLASS_TINT, null) == null) {
+                // Backfill both legacy palettes and restored images under the existing wallpaper lock.
+                fun needsPalette() = with(PreferenceManager) {
+                    getString(applicationContext, WALLPAPER_GLASS_TINT, null) == null ||
+                        getString(applicationContext, WALLPAPER_WIDGET_BACKDROP, null) == null
+                }
+                if (needsPalette()) {
                         WallpaperWorkCoordinator.runExclusive {
                             val currentPath = PreferenceManager.getBackgroundImagePath(applicationContext)
-                            if (currentPath != null && PreferenceManager.getString(applicationContext,
-                                    PreferenceManager.WALLPAPER_GLASS_TINT, null) == null) {
+                        if (currentPath != null && needsPalette()) {
                                 setWallpaperThemedColors(applicationContext, File(currentPath))
                             }
                         }
@@ -228,7 +251,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 StartupCoordinator.awaitReady()
                 WallpaperWorkCoordinator.runExclusive {
-                    refreshWallpaper(context, manualChange = true)
+                    val before = PreferenceManager.snapshotForBackup()[PreferenceManager.PREF_BACKGROUND_IMAGE]
+                    val outcome = refreshWallpaper(context, manualChange = true)
+                    val selected = PreferenceManager.snapshotForBackup()[PreferenceManager.PREF_BACKGROUND_IMAGE]
+                    if (outcome == ImageWorkOutcome.SUCCESS && selected != null && selected != before) {
+                        LauncherWallpaper.rememberSelection(context)
+                    }
                 }
             }
             catch (e: kotlinx.coroutines.CancellationException) {

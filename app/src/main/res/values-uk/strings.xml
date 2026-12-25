@@ -17,6 +17,8 @@
     <string name="close">Закрити</string>
     <string name="applications">Додатки</string>
     <string name="contacts">Контакти</string>
+    <string name="contacts_empty">Немає контактів</string>
+    <string name="contacts_unavailable">Контакти недоступні</string>
     <string name="search">Пошук</string>
 
     <string name="requires_contact_permission">
@@ -317,6 +319,7 @@
     <string name="show_hide_status_bar">Показати/сховати рядок стану</string>
     <string name="more_from_jeerovan">Інші застосунки від Jeerovan</string>
     <string name="parcel_party_subtitle">Любите головоломки?</string>
+    <string name="panic_rush_subtitle">Утримаєте рівновагу на одному колесі?</string>
     <string name="fife_subtitle">Зашифроване хмарне сховище</string>
     <string name="scroll_speed">Швидкість прокручування</string>
     <string name="title_glass_effect">Ефект скла</string>

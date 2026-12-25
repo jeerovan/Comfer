@@ -461,4 +461,6 @@
     <string name="tasks_reorder_hint">Țineți apăsată o sarcină, apoi trageți-o pentru a o reordona.</string>
     <string name="tasks_list_hint">Atingeți numele listei de activități pentru a redenumi sau a șterge lista.</string>
     <string name="module_purple">Mov</string>
+    <string name="tasks_open_failed">Nu s-au putut deschide sarcinile. Deblochează telefonul și verifică spațiul liber. Sarcinile salvate nu au fost resetate.</string>
+    <string name="tasks_component_unavailable">O componentă necesară pentru sarcini nu este disponibilă. Verifică dacă există o actualizare pentru Comfer pe Google Play. Nu șterge datele aplicației.</string>
 </resources>

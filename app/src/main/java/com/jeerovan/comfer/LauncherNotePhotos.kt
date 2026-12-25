@@ -12,8 +12,6 @@ import java.util.UUID
 internal class LauncherNotePhotos(
     private val context:Context, private val slot:String, private val scope:EnrollmentScope,
     private val master:ByteArray, private val guard:()->Unit,
-    private val control:(String,JSONObject)->JSONObject,
-    private val put:(String,ByteArray)->JSONObject,
 ) {
     private val crypto=EnrollmentCrypto
     private fun file(suffix:String)=BillingSessionFile(context,"$slot.note.photo.$suffix",slot)
@@ -62,7 +60,7 @@ internal class LauncherNotePhotos(
         } finally { plain.fill(0) }
     }
 
-    fun upload(id:String) {
+    fun upload(id:String, control:(String,JSONObject)->JSONObject, put:(String,ByteArray)->JSONObject) {
         guard()
         require(canonicalNoteId(id))
         val record=file(id)

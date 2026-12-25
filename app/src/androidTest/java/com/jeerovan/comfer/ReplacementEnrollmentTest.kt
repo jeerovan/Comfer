@@ -9,6 +9,10 @@ import java.io.IOException
 import java.time.Instant
 import java.util.UUID
 import android.util.Base64
+import com.jeerovan.comfer.tasks.TaskAuthoredEdit
+import com.jeerovan.comfer.tasks.TaskItem
+import com.jeerovan.comfer.tasks.TaskReplicaState
+import com.jeerovan.comfer.tasks.TaskStorage
 
 class ReplacementEnrollmentTest {
     private fun coldStartupFixture(context: android.content.Context): Boolean =
@@ -63,6 +67,7 @@ class ReplacementEnrollmentTest {
         var missingReply = true
         var denyProbe = false
         var covered = true
+        var alternateGeneration: String? = null
         var sessionRecord: JSONObject? = JSONObject().put("owner", owner).put("credential", "fixture")
         val session = object : BillingRecordStore {
             override fun read() = sessionRecord?.let { JSONObject(it.toString()) }
@@ -96,7 +101,9 @@ class ReplacementEnrollmentTest {
                 url.endsWith("/prepare") && !covered -> throw BillingResponse(403,"access_denied")
                 url.endsWith("/inspect") -> response.put("recovery",JSONObject().put("accountId",workspace)
                     .put("generation",generation).put("ownershipPublicKey",requireNotNull(root).getString("ownershipPublicKey")))
-                url.endsWith("/prepare") -> response.put("accountId",workspace).put("generation",generation).put("root",root ?: JSONObject.NULL)
+                url.endsWith("/prepare") -> response.put("accountId",workspace)
+                    .put("generation",alternateGeneration ?: generation)
+                    .put("root",if (alternateGeneration != null) JSONObject.NULL else root ?: JSONObject.NULL)
                 url.endsWith("/devices") || url.endsWith("/root") -> {
                     val device = body!!.getJSONObject("device")
                     val id = device.getString("id")
@@ -200,6 +207,19 @@ class ReplacementEnrollmentTest {
             try { first.publishNewPlainNote(initial,note,mutation); fail("Expected uncertain send") }
             catch (_: IOException) {}
         }
+        // Only the disposable directory owns these rows. Never alter the running
+        // application database in the separate cold-start loss test.
+        val task = TaskItem(id = UUID.randomUUID().toString(), listId = "tasks", title = "Offline task")
+        val edit = TaskAuthoredEdit(task.id, UUID.randomUUID().toString(), 123456789L, false)
+        val pending = TaskReplicaState(slot, "cursor", "pending-packet")
+        if (!coldStart) {
+            val localTasks = TaskStorage.open(context)
+            try {
+                localTasks.dao().tasks(listOf(task))
+                localTasks.dao().authoredEdits(listOf(edit))
+                localTasks.dao().replicaState(pending)
+            } finally { localTasks.close() }
+        }
         revoked = devices.keys.single()
         denyProbe = true
         try { reopen().prepare(); fail("Expected entitlement failure") }
@@ -209,6 +229,36 @@ class ReplacementEnrollmentTest {
         val (scope, step) = recovering.prepare()
         assertEquals(EnrollmentStep.Recover,step)
         assertFalse(requireNotNull(savedGrant.read()).has("ownerSigningSeed"))
+        if (!coldStart) {
+            // A reset can return an empty root for the same account. It must
+            // never inherit the removed installation's frozen operations.
+            assertTrue(WorkspaceRemoval.locked)
+            alternateGeneration = UUID.randomUUID().toString()
+            val fresh = reopen()
+            try {
+                fresh.prepare()
+                fail("Preparation must wait for cleanup of the previous generation")
+            } catch (error: BillingResponse) {
+                assertEquals(409,error.status)
+                assertEquals("retirement_pending",error.reason)
+                assertTrue(WorkspaceRemoval.locked)
+            }
+            // Also exercise registration directly as if an enrollment form
+            // had already been opened before this generation was blocked.
+            val other=scope.copy(generation=requireNotNull(alternateGeneration),root=null)
+            fresh.acknowledge(other, fresh.newWords(other))
+            try {
+                fresh.registerReviewed(other)
+                fail("A different generation reopened the retained workspace")
+            } catch (error: IllegalStateException) {
+                assertTrue(error.stackTrace.any { it.className == WorkspaceRemoval::class.java.name && it.methodName == "requireScope" })
+                assertTrue(WorkspaceRemoval.locked)
+            }
+            assertEquals(1, devices.size)
+            assertEquals(2, attempts)
+            assertEquals(0, lookups)
+            alternateGeneration = null
+        }
         recovering.acknowledge(scope,words)
         try { recovering.registerReviewed(scope); fail("Expected lost reply") }
         catch (_: IOException) {}
@@ -247,7 +297,18 @@ class ReplacementEnrollmentTest {
             InstallationLossWatch.check(app, PlayBillingAccount.serviceOrigin,http)
             fail("The reported process stayed open")
         }
-        val local = listOf("notes.db", "tasks.db", "journals.db", "journals.db-wal", "journal-media/image")
+        val reopenedTasks = TaskStorage.open(context)
+        try {
+            assertEquals(task, reopenedTasks.dao().tasks().single())
+            assertEquals(edit, reopenedTasks.dao().authoredEdit(task.id))
+            assertEquals(pending, reopenedTasks.dao().replicaState().single())
+        } finally { reopenedTasks.close() }
+        val retained = listOf(TaskStorage.DATABASE, TaskStorage.WRAPPED_KEY).map {
+            java.io.File(context.noBackupFilesDir, it).also { file -> assertTrue(file.length() > 0) }
+        }
+        val local = listOf("notes.db", "journals.db", "journals.db-wal", "journal-media/image",
+            TaskStorage.STAGE, TaskStorage.STAGE + "-wal", TaskStorage.STAGE + "-shm",
+            TaskStorage.STAGE + "-journal", TaskStorage.WRAPPED_KEY + ".bak", TaskStorage.WRAPPED_KEY + ".new")
             .map { java.io.File(context.noBackupFilesDir, it).apply { parentFile?.mkdirs(); writeText("local") } }
         val restore = java.io.File(context.filesDir, "backup_restore_journal.json").apply { writeText("old snapshot") }
         val control = java.io.File(context.noBackupFilesDir, "other-owner").apply { writeText("keep") }
@@ -260,14 +321,17 @@ class ReplacementEnrollmentTest {
             assertEquals("device_reported_lost",e.reason)
         }
         assertEquals(1, stops)
+        assertNull(sessionRecord)
         UnassignedLoss.detachPending(context)
         UnassignedLoss.purgeDetached(context)
-        assertTrue(local.none { it.exists() })
+        assertNull(savedGrant.read())
+        assertTrue((local + retained).none { it.exists() })
         assertFalse(restore.exists())
         assertEquals("keep", control.readText())
         local.first().writeText("created later")
-        try { reopen().prepare(); fail("Lost grant cannot reopen sync") }
-        catch (e: BillingResponse) { assertEquals("device_reported_lost", e.reason) }
+        assertTrue(InstallationLossWatch.check(context, PlayBillingAccount.serviceOrigin,http))
+        assertNull(savedGrant.read())
+        assertNull(sessionRecord)
         assertEquals(1, stops)
         UnassignedLoss.detachPending(context)
         assertEquals("created later", local.first().readText())

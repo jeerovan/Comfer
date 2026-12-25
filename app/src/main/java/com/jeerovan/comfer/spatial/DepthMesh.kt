@@ -6,6 +6,14 @@ import kotlin.math.sin
 import kotlin.math.abs
 import kotlin.math.exp
 
+/** Extra room beyond the centered crop, shared by the photo and its depth layers. */
+internal fun wallpaperScale(motion: Boolean, spatial: Boolean): Float = when {
+    motion && spatial -> 1.24f // 12% per side for 8% travel plus up to 2.4% tilt.
+    spatial -> 1.06f // 3% per side for tilt alone.
+    motion -> 1.20f
+    else -> 1f
+}
+
 /** Same 60-second orbit and 8% travel as AnimatedBackground. */
 internal fun wallpaperOrbit(seconds: Double): Pair<Float, Float> {
     val angle = (seconds % 60.0) / 60.0 * 2.0 * Math.PI
@@ -22,16 +30,18 @@ internal class DepthMesh(val columns: Int, val rows: Int, val depths: FloatArray
 
     val vertices = FloatArray(depths.size * 2)
 
-    /** Overscan exceeds the largest displacement, keeping every edge offscreen. */
+    /** A null orbit disables motion. A centered frame of an active orbit keeps its zoom. */
     fun project(width: Float, height: Float, imageWidth: Int, imageHeight: Int,
-                tiltX: Float, tiltY: Float, orbitX: Float = 0f, orbitY: Float = 0f): FloatArray {
+                tiltX: Float, tiltY: Float, orbit: Pair<Float, Float>? = null): FloatArray {
         require(width > 0 && height > 0 && imageWidth > 0 && imageHeight > 0)
-        // 12% per edge covers 8% orbit + 2.4% maximum depth displacement.
-        val scale = max(width / imageWidth, height / imageHeight) * 1.24f
+        val scale = max(width / imageWidth, height / imageHeight) *
+            wallpaperScale(motion = orbit != null, spatial = true)
         val w = imageWidth * scale
         val h = imageHeight * scale
         val x = if (tiltX.isFinite()) tiltX.coerceIn(-1f, 1f) else 0f
         val y = if (tiltY.isFinite()) tiltY.coerceIn(-1f, 1f) else 0f
+        val orbitX = orbit?.first ?: 0f
+        val orbitY = orbit?.second ?: 0f
         val ox = if (orbitX.isFinite()) orbitX.coerceIn(-0.08f, 0.08f) else 0f
         val oy = if (orbitY.isFinite()) orbitY.coerceIn(-0.08f, 0.08f) else 0f
         for (row in 0..rows) for (col in 0..columns) {

@@ -156,13 +156,14 @@ internal class LargeNoteInput(context: Context) : EditText(context) {
 
     private fun loadWindow(center: Int, anchor: Int?, dy: Int) {
         var from = (center - WINDOW / 2).coerceIn(0, (full.length - WINDOW).coerceAtLeast(0))
+        // Align the start to a line without shifting the requested end out of view.
+        var until = (from + WINDOW).coerceAtMost(full.length)
         if (from > 0) {
             var boundary = from
             while (boundary > (from - 1024).coerceAtLeast(0) && full[boundary - 1] != '\n') boundary--
             if (boundary > 0 && full[boundary - 1] == '\n') from = boundary
             else if (full[from].isLowSurrogate()) from--
         }
-        var until = (from + WINDOW).coerceAtMost(full.length)
         if (until < full.length && full[until].isLowSurrogate()) until--
         guarded {
             base = from

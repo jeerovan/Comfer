@@ -94,6 +94,7 @@ internal object TaskReminderDelivery {
         val app = context.applicationContext
         return launchReminderBroadcast(scope, finish,
             onFailure = { android.util.Log.e("TaskReminders", "Saved reminder work awaits retry", it) }) {
+            if (com.jeerovan.comfer.WorkspaceRemoval.locked) return@launchReminderBroadcast
             val action = intent.action?.substringAfterLast('.')
                 ?.takeIf { intent.action in listOf("comfer.tasks.COMPLETE", "comfer.tasks.SNOOZE") }
             if (intent.action == RETRY) {
@@ -114,6 +115,10 @@ internal object TaskReminderDelivery {
         processing.withLock {
             val startup = StartupCoordinator.state.first { it !is StartupState.Initializing }
             if (startup is StartupState.Failed) throw IllegalStateException("Startup must recover before reminder work", startup.cause)
+            if (com.jeerovan.comfer.WorkspaceRemoval.locked) {
+                com.jeerovan.comfer.WorkspaceRemoval.cancelReminders(context)
+                return@withLock
+            }
             val pending = synchronized(receipts) { inbox(context).read() }
             for (command in pending) {
                 if (command.action != null) TaskStore.change(context) { state ->
@@ -122,6 +127,7 @@ internal object TaskReminderDelivery {
                 }
             }
             updateNotifications()
+            if (com.jeerovan.comfer.WorkspaceRemoval.locked) com.jeerovan.comfer.WorkspaceRemoval.cancelReminders(context)
             // A crash after the Room commit but before acknowledgement safely replays by version.
             synchronized(receipts) {
                 val store = inbox(context)

@@ -73,4 +73,22 @@ internal val JOURNAL_MIGRATIONS = arrayOf(
                 editedAtMillis INTEGER, PRIMARY KEY(scope,copyId))""")
         }
     },
+    object : Migration(10, 11) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("""CREATE TABLE journal_upload_parts(entryId TEXT NOT NULL, kind TEXT NOT NULL,
+                part INTEGER NOT NULL, scope TEXT NOT NULL, mutation TEXT NOT NULL, bytes BLOB NOT NULL,
+                PRIMARY KEY(entryId,kind,part), FOREIGN KEY(entryId) REFERENCES journal_local_changes(entryId)
+                ON UPDATE NO ACTION ON DELETE CASCADE)""")
+        }
+    },
+    object : Migration(11, 12) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("""CREATE TABLE journal_inbox(sequence INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                scope TEXT NOT NULL, wireId TEXT NOT NULL, revision INTEGER NOT NULL, operation TEXT NOT NULL, member TEXT NOT NULL)""")
+            db.execSQL("CREATE UNIQUE INDEX index_journal_inbox_scope_wireId_revision ON journal_inbox(scope,wireId,revision)")
+            db.execSQL("""CREATE TABLE journal_inbox_parts(sequence INTEGER NOT NULL, kind TEXT NOT NULL, part INTEGER NOT NULL,
+                bytes BLOB NOT NULL, PRIMARY KEY(sequence,kind,part), FOREIGN KEY(sequence) REFERENCES journal_inbox(sequence)
+                ON UPDATE NO ACTION ON DELETE CASCADE)""")
+        }
+    },
 )

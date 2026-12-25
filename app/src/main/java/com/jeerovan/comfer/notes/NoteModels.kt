@@ -13,7 +13,21 @@ private val markEncoding = Json { encodeDefaults = true }
     val meaningful: Boolean get() = title.isNotBlank() || text.isNotBlank() || items.any { it.text.isNotBlank() } || images.isNotEmpty()
     val preview: String get() = title.ifBlank { searchableText.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty() }.take(160)
     val searchableText: String get() = if (checklist) items.joinToString("\n") { it.text } else text
-    fun asText() = if (!checklist) this else copy(checklist = false, text = listOf(text, items.joinToString("\n") { "[${if (it.checked) "x" else " "}] ${it.text}" }).filter { it.isNotEmpty() }.joinToString("\n"), items = emptyList())
+    val hasChecklistIds get() = marks.any { it.kind == "checklistId" }
+
+    /** Project legacy rows without touching the saved revision or its edit time. */
+    fun asText(): NoteContent {
+        if (!checklist) return this
+        val body = StringBuilder(text)
+        val runs = marks.toMutableList()
+        for (item in items) {
+            if (body.isNotEmpty()) body.append('\n')
+            val start = title.length + 1 + body.length
+            runs += NoteMark(start, start + 3, "checklistId", item.id)
+            body.append(if (item.checked) "[x] " else "[ ] ").append(item.text)
+        }
+        return copy(checklist = false, text = body.toString(), items = emptyList(), marks = runs)
+    }
     // The budget counts user text in UTF-8 plus serialized formatting runs.
     // Photo bytes, placement and record/sync metadata have independent storage.
     fun requireEditableSize() {
@@ -34,6 +48,15 @@ private val markEncoding = Json { encodeDefaults = true }
         require(marks.filter{it.kind=="url"}.all{NoteFormatting.validUrl(it.value)}) { "Invalid note link" }
         require(marks.filter{it.kind=="color"}.all{it.value in NoteFormatting.colors}) { "Invalid note text color" }
         require(marks.filter{it.kind=="paragraph"}.all{it.value in NoteFormatting.paragraphs}) { "Invalid paragraph style" }
+        if (hasChecklistIds) {
+            val canvas = NoteFormatting.canvas(this)
+            val ids = mutableSetOf<String>()
+            val positions = mutableSetOf<Int>()
+            for (mark in marks) if (mark.kind == "checklistId") {
+                require(mark.value.isNotBlank() && ids.add(mark.value) && positions.add(mark.start))
+                require(mark.start > title.length && NoteFormatting.isCheckbox(canvas, mark.start, mark.end))
+            }
+        }
         val offsets=images.mapNotNull{it.offset}
         require(offsets.all{it in 0..NoteFormatting.canvas(this).length}&&offsets.zipWithNext().all{it.first<=it.second}) { "Invalid note image position" }
         require(images.map{it.id}.distinct().size==images.size&&images.all{it.id.isNotBlank()&&it.jpeg.length in 4..400_000&&(it.jpeg.startsWith("/9j/") || it.jpeg.startsWith("iVBORw0KGgo"))&&it.width in 1..1440&&it.height in 1..1440}) { "Invalid note image" }

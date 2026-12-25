@@ -8,6 +8,33 @@ import org.junit.Test
 import org.junit.Assert.*
 
 class NotificationIconContrastTest {
+    @Test fun antialiasedColorGlyphMatchesWidgetInkWithoutFlatteningASecondColor() {
+        val sky = Color(0xff98c0d8)
+        val ink = Color(0xff10405b)
+        val original = Color(0xff3585d7)
+        fun glyph(detail: Color) = object : androidx.compose.ui.graphics.painter.Painter() {
+            override val intrinsicSize = androidx.compose.ui.geometry.Size(48f, 48f)
+            override fun androidx.compose.ui.graphics.drawscope.DrawScope.onDraw() {
+                drawCircle(original, radius = 18.2f)
+                drawCircle(detail, radius = 6f)
+            }
+        }
+        for (glass in listOf(false, true)) {
+            val simple = renderNotificationContrastIcon(glyph(original), 24.dp, ink,
+                Density(2f), LayoutDirection.Ltr, glass, sky)
+            val artwork = renderNotificationContrastIcon(glyph(Color.White), 24.dp, ink,
+                Density(2f), LayoutDirection.Ltr, glass, sky)
+            try {
+                val core = Color(simple.getPixel(32, 32))
+                assertEquals(ink.blue, core.blue, .03f)
+                assertEquals(ink.green, core.green, .03f)
+                assertEquals(ink.red, core.red, .03f)
+                assertEquals(android.graphics.Color.WHITE, artwork.getPixel(32, 32))
+                assertEquals(0xff3585d7.toInt(), artwork.getPixel(20, 32))
+            } finally { simple.recycle(); artwork.recycle() }
+        }
+    }
+
     @Test fun transparentMulticolorArtworkKeepsDetailAndRespectsOpacity() {
         val painter = object : androidx.compose.ui.graphics.painter.Painter() {
             override val intrinsicSize = androidx.compose.ui.geometry.Size(48f, 48f)

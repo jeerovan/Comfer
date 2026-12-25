@@ -1,5 +1,6 @@
 package com.jeerovan.comfer.spatial
 
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.res.Resources
 import android.graphics.Bitmap
@@ -9,6 +10,7 @@ import androidx.activity.compose.setContent
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -20,6 +22,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import com.jeerovan.comfer.*
+import com.jeerovan.comfer.R
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import org.junit.Assert.*
@@ -27,6 +30,8 @@ import org.junit.Assume.assumeNotNull
 import org.junit.Rule
 import org.junit.Test
 import java.io.File
+import java.io.InputStream
+import java.util.concurrent.atomic.AtomicInteger
 import java.security.MessageDigest
 
 class CloudWallpaperIntegrationTest {
@@ -89,12 +94,16 @@ class CloudWallpaperIntegrationTest {
                     scenario.onActivity { activity ->
                         assertEquals(expected, activity.resources.configuration.locales[0].language)
                         activity.setContent {
-                            val cloud = rememberCloudWallpaper(source.path, rememberLocalWallpaperChoice().spatial)
+                            val spatialEnabled = rememberLocalWallpaperChoice().spatial
+                            val cloud = rememberCloudWallpaper(source.path, spatialEnabled)
                             val actualDirection = LocalLayoutDirection.current
                             SideEffect { observed = cloud; direction = actualDirection }
-                            Box(Modifier.fillMaxSize().testTag("cloud-wallpaper")) {
+                            // Keep the 98% samples inside the scene. Three-button navigation
+                            // can darken the bottom of the edge-to-edge test activity.
+                            Box(Modifier.fillMaxSize().navigationBarsPadding().testTag("cloud-wallpaper")) {
                                 renderLocalSpatialWallpaper(motion, 400f, 800f, source.path,
-                                    ownWallpapers = false, cloudSceneUrl = cloud?.spatialSceneUrl)
+                                    spatialEnabled = spatialEnabled, ownWallpapers = false,
+                                    cloudSceneUrl = cloud?.spatialSceneUrl)
                             }
                         }
                     }
@@ -110,7 +119,12 @@ class CloudWallpaperIntegrationTest {
                     }
                     waitFor { observed == legacy }
                     assertEquals(if (expected == "ar") LayoutDirection.Rtl else LayoutDirection.Ltr, direction)
-                    waitFor { pixels().all { it == Color.BLUE } }
+                    try {
+                        waitFor { pixels().all { it == Color.BLUE } }
+                    } catch (timeout: ComposeTimeoutException) {
+                        val samples = pixels().map { it.toUInt().toString(16) }
+                        throw AssertionError("Cloud base $expected: $samples", timeout)
+                    }
                     // Same file, new metadata: this used to stay stuck in remember(path).
                     val published = legacy.copy(spatialSceneUrl = url)
                     PreferenceManager.setImageDataString(context, Json.encodeToString(published))
@@ -154,13 +168,31 @@ class CloudWallpaperIntegrationTest {
         val url = InstrumentationRegistry.getArguments().getString("cloudSceneUrl")
         assumeNotNull(url)
         val context = instrumentation.targetContext
+        // Count only opens of the bundled CAs. Keep the actual trust material,
+        // network connections, image decoding and mesh parser in this test.
+        val reads = AtomicInteger()
+        val original = context.resources
+        @Suppress("DEPRECATION")
+        val countingResources = object : Resources(original.assets, original.displayMetrics, original.configuration) {
+            override fun openRawResource(id: Int): InputStream {
+                if (id == R.raw.cacert) reads.incrementAndGet()
+                return original.openRawResource(id)
+            }
+        }
+        val counted = object : ContextWrapper(context) {
+            override fun getResources(): Resources = countingResources
+        }
         val directory = File(context.cacheDir, "live-cloud-validation").apply { deleteRecursively(); mkdirs() }
         try {
-            LocalSpatialRepository.generateCloudScene(context, url!!, directory)
+            LocalSpatialRepository.generateCloudScene(counted, url!!, directory)
             val scene = LocalSpatialRepository.loadScene(directory)
             try {
                 assertTrue(scene.layers.size in 1..4)
                 assertTrue(scene.layers.all { it.bitmap.width in 1..2048 && it.bitmap.height in 1..2048 })
+                instrumentation.sendStatus(2, android.os.Bundle().apply {
+                    putString("sceneEvidence", "layers=${scene.layers.size} bundleReads=${reads.get()}")
+                })
+                assertEquals("Read the CA bundle once per scene", 1, reads.get())
             } finally { scene.layers.forEach { it.bitmap.recycle() } }
         } finally { directory.deleteRecursively() }
     }

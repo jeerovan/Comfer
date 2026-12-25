@@ -17,6 +17,8 @@
     <string name="close">閉じる</string>
     <string name="applications">アプリ</string>
     <string name="contacts">連絡先</string>
+    <string name="contacts_empty">連絡先がありません</string>
+    <string name="contacts_unavailable">連絡先を利用できません</string>
     <string name="search">検索</string>
 
     <string name="requires_contact_permission">
@@ -317,6 +319,7 @@
     <string name="show_hide_status_bar">ステータスバーの表示/非表示</string>
     <string name="more_from_jeerovan">Jeerovanのその他のアプリ</string>
     <string name="parcel_party_subtitle">パズルは好きですか？</string>
+    <string name="panic_rush_subtitle">一輪車でバランスをとれる？</string>
     <string name="fife_subtitle">暗号化クラウドストレージ</string>
     <string name="scroll_speed">スクロール速度</string>
     <string name="title_glass_effect">ガラス効果</string>

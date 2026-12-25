@@ -259,7 +259,8 @@ internal object LocalSpatialRepository {
 
     /** Static assets only: neither cloud path downloads or invokes an ML model. */
     private suspend fun generateCloud(context: Context, source: File, url: String, output: File) {
-        val mesh = DepthMesh.parse(downloadAsset(context, url, 1024L * 1024).toString(Charsets.UTF_8))
+        val depth = AssetDownloader(context).downloadAsset(url, 1024L * 1024)
+        val mesh = DepthMesh.parse(depth.toString(Charsets.UTF_8))
         val bitmap = decodeLocalWallpaper(context, source)
         try { writeBitmap(bitmap, File(output, "background.png")) }
         finally { bitmap.recycle() }
@@ -268,7 +269,7 @@ internal object LocalSpatialRepository {
     }
 
     internal suspend fun generateCloudScene(context: Context, url: String, output: File,
-        fetch: suspend (String, Long) -> ByteArray = { assetUrl, limit -> downloadAsset(context, assetUrl, limit) }) {
+        fetch: suspend (String, Long) -> ByteArray = AssetDownloader(context)::downloadAsset) {
         requireHttpsAsset(url)
         val manifest = SpatialSceneManifest.parse(fetch(url, 64L * 1024).toString(Charsets.UTF_8))
         val names = spatialLayerNames(manifest.layers.size)
@@ -303,31 +304,38 @@ internal object LocalSpatialRepository {
         File(output, "ready").writeText(names.size.toString())
     }
 
-    private suspend fun downloadAsset(context: Context, url: String, limit: Long): ByteArray {
-        requireHttpsAsset(url)
-        val connection = (java.net.URL(url).openConnection() as javax.net.ssl.HttpsURLConnection).apply {
-            // Match photo downloads: older Android trust stores lack current CAs.
-            // Keep the platform's hostname verification and certificate validation.
-            sslSocketFactory = SSLHelper.createSslSocketFactory(context, R.raw.cacert).first
-            connectTimeout = 15_000
-            readTimeout = 20_000
+    // One downloader per scene. Parse the bundled CAs only after validating the first URL.
+    private class AssetDownloader(context: Context) {
+        private val sceneSocketFactory by lazy {
+            SSLHelper.createSslSocketFactory(context, R.raw.cacert).first
         }
-        return try {
-            val bytes = java.io.ByteArrayOutputStream()
-            connection.getInputStream().use { input ->
-                val buffer = ByteArray(16 * 1024)
-                val started = android.os.SystemClock.elapsedRealtime()
-                while (true) {
-                    currentCoroutineContext().ensureActive()
-                    check(android.os.SystemClock.elapsedRealtime() - started < 120_000) { "Asset download timed out" }
-                    val read = input.read(buffer)
-                    if (read < 0) break
-                    check(bytes.size().toLong() + read <= limit) { "Spatial asset exceeds size limit" }
-                    bytes.write(buffer, 0, read)
-                }
+
+        suspend fun downloadAsset(url: String, limit: Long): ByteArray {
+            requireHttpsAsset(url)
+            val connection = (java.net.URL(url).openConnection() as javax.net.ssl.HttpsURLConnection).apply {
+                // Match photo downloads: older Android trust stores lack current CAs.
+                // Keep the platform's hostname verification and certificate validation.
+                sslSocketFactory = sceneSocketFactory
+                connectTimeout = 15_000
+                readTimeout = 20_000
             }
-            bytes.toByteArray()
-        } finally { (connection as? java.net.HttpURLConnection)?.disconnect() }
+            return try {
+                val bytes = java.io.ByteArrayOutputStream()
+                connection.getInputStream().use { input ->
+                    val buffer = ByteArray(16 * 1024)
+                    val started = android.os.SystemClock.elapsedRealtime()
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        check(android.os.SystemClock.elapsedRealtime() - started < 120_000) { "Asset download timed out" }
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        check(bytes.size().toLong() + read <= limit) { "Spatial asset exceeds size limit" }
+                        bytes.write(buffer, 0, read)
+                    }
+                }
+                bytes.toByteArray()
+            } finally { (connection as? java.net.HttpURLConnection)?.disconnect() }
+        }
     }
 
     private fun writeBitmap(bitmap: Bitmap, file: File) {

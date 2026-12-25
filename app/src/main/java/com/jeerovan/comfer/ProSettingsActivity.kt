@@ -1616,29 +1616,28 @@ private fun AppIconWrapper(
     showAppTitles: Boolean,
     onTappingFolder: ((String) -> Unit)? = null
 ) {
-    val hapticFeedback = LocalHapticFeedback.current
-    val scale by animateFloatAsState(if (isDragging) 1.2f else 1f, label = "scale")
-    val cellWidth = maxOf(88.dp, iconSize + 24.dp)
-    val cellHeight = iconSize + if (showAppTitles) 34.dp else 8.dp
-    Column(
-        modifier = with(dragHandle) {
+    val dragModifier = if (isEditMode) {
+        val hapticFeedback = LocalHapticFeedback.current
+        val scale by animateFloatAsState(if (isDragging) 1.2f else 1f, label = "scale")
+        with(dragHandle) {
             Modifier
-                .width(cellWidth)
-                .height(cellHeight)
-                .padding(horizontal = 4.dp, vertical = 4.dp)
                 .graphicsLayer {
                     scaleX = scale
                     scaleY = scale
                 }
-                .then(
-                    if(isEditMode) {
-                        Modifier
-                            .longPressDraggableHandle(onDragStarted = {
-                                hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
-                            })
-                    } else { Modifier }
-                )
-        },
+                .longPressDraggableHandle(onDragStarted = {
+                    hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                })
+        }
+    } else Modifier
+    val cellWidth = maxOf(88.dp, iconSize + 24.dp)
+    val cellHeight = iconSize + if (showAppTitles) 34.dp else 8.dp
+    Column(
+        modifier = Modifier
+            .width(cellWidth)
+            .height(cellHeight)
+            .padding(horizontal = 4.dp, vertical = 4.dp)
+            .then(dragModifier),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         AppIcon(app,

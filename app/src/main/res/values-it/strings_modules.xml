@@ -461,4 +461,6 @@
     <string name="tasks_reorder_hint">Tieni premuto un\'attività, quindi trascinala per riordinarla.</string>
     <string name="tasks_list_hint">Toccare il nome dell\'elenco delle attività per rinominare o eliminare l\'elenco.</string>
     <string name="module_purple">Viola</string>
+    <string name="tasks_open_failed">Impossibile aprire le attività. Sblocca il telefono e controlla lo spazio libero. Le attività salvate non sono state reimpostate.</string>
+    <string name="tasks_component_unavailable">Un componente necessario per le attività non è disponibile. Controlla se ci sono aggiornamenti di Comfer su Google Play. Non cancellare i dati dell’app.</string>
 </resources>

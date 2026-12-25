@@ -343,4 +343,9 @@
     <string name="guide_last_refresh_label">Cập nhật thành công cuối cùng</string>
     <string name="weather_enable_location">Bật vị trí</string>
     <string name="weather_location_unavailable">Không xác định được vị trí</string>
+    <string name="notification_access_prompt_title">Đừng bỏ lỡ thông báo nào</string>
+    <string name="notification_access_prompt_body">Cho phép Comfer đọc thông báo để bạn có thể xem thông báo và huy hiệu ứng dụng trên màn hình chính, đồng thời quản lý thông báo trong hộp thư đến. Trong phần cài đặt Android, hãy chọn Comfer rồi bật quyền truy cập thông báo.</string>
+    <string name="notification_access_enable">Bật quyền truy cập</string>
+    <string name="notification_access_later">Để sau</string>
+    <string name="weather_setup_body">Xem nhiệt độ hiện tại trên màn hình chính. Comfer dùng vị trí gần đúng của bạn để lấy thông tin thời tiết địa phương từ Open-Meteo.</string>
 </resources>

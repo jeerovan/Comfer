@@ -21,7 +21,10 @@ object ProtectionSession {
     @Synchronized fun initialize(context: Context) {
         this.context = context.applicationContext
         if (handler == null) handler = Handler(Looper.getMainLooper())
-        if (keys == null) keys = ProtectedContentKeys(java.io.File(context.noBackupFilesDir, "protected-content.key"), KeystoreRootKeyWrapper())
+        if (keys == null) keys = ProtectedContentKeys(
+            java.io.File(context.noBackupFilesDir, "protected-content.key"),
+            KeystoreRootKeyWrapper(context.noBackupFilesDir)
+        )
     }
     fun timeoutSeconds(): Int = validTimeout(context?.let {
         PreferenceManager.getInt(it, PREFERENCE_KEY, DEFAULT_SECONDS)

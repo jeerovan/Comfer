@@ -17,6 +17,8 @@
     <string name="close">ปิด</string>
     <string name="applications">แอป</string>
     <string name="contacts">รายชื่อ</string>
+    <string name="contacts_empty">ไม่มีรายชื่อติดต่อ</string>
+    <string name="contacts_unavailable">ไม่สามารถเข้าถึงรายชื่อติดต่อได้</string>
     <string name="search">ค้นหา</string>
 
     <string name="requires_contact_permission">
@@ -317,6 +319,7 @@
     <string name="show_hide_status_bar">แสดง/ซ่อนแถบสถานะ</string>
     <string name="more_from_jeerovan">แอปอื่น ๆ จาก Jeerovan</string>
     <string name="parcel_party_subtitle">คุณชอบเกมปริศนาไหม?</string>
+    <string name="panic_rush_subtitle">ทรงตัวบนล้อเดียวได้ไหม?</string>
     <string name="fife_subtitle">พื้นที่เก็บข้อมูลบนคลาวด์แบบเข้ารหัส</string>
     <string name="scroll_speed">ความเร็วในการเลื่อน</string>
     <string name="title_glass_effect">เอฟเฟกต์กระจก</string>

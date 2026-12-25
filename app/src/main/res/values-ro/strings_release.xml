@@ -343,4 +343,9 @@
     <string name="guide_last_refresh_label">Ultima reîmprospătare reușită</string>
     <string name="weather_enable_location">Activează locația</string>
     <string name="weather_location_unavailable">Locație indisponibilă</string>
+    <string name="notification_access_prompt_title">Nu rata nicio notificare</string>
+    <string name="notification_access_prompt_body">Permite aplicației Comfer să citească notificările pentru a le vedea pe ecranul de pornire, a verifica insignele aplicațiilor și a gestiona notificările în Mesaje primite. În setările Android, alege Comfer și activează accesul la notificări.</string>
+    <string name="notification_access_enable">Activează accesul</string>
+    <string name="notification_access_later">Poate mai târziu</string>
+    <string name="weather_setup_body">Vezi temperatura actuală pe ecranul de pornire. Comfer folosește locația ta aproximativă pentru a obține vremea locală de la Open-Meteo.</string>
 </resources>

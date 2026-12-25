@@ -35,7 +35,10 @@ import kotlinx.coroutines.flow.flowOn
 import java.io.File
 
 internal data class LocalWallpaperChoice(val path: String?, val spatial: Boolean)
-internal data class LocalSpatialHint(val pending: Boolean, val failed: Boolean, val progress: Float?, val retry: () -> Unit)
+internal data class LocalSpatialHint(
+    val pending: Boolean, val failed: Boolean, val progress: Float?, val active: Boolean,
+    val wallpaperReady: Boolean, val retry: () -> Unit,
+)
 
 /** Preference acquisition can wait for disk loading, including on first composition. */
 internal fun localWallpaperChoices(context: Context) = callbackFlow {
@@ -54,7 +57,7 @@ internal fun localWallpaperChoices(context: Context) = callbackFlow {
         ensureActive()
         refresh.trySend(Unit)
         for (ignored in refresh) {
-            val spatial = try { prefs.getBoolean(LOCAL_SPATIAL, false) }
+            val spatial = try { prefs.getBoolean(LOCAL_SPATIAL, true) }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (error: RuntimeException) {
                 // Stay still until a later preference change can be read successfully.
@@ -122,14 +125,16 @@ fun LocalWallpaperSetting(ownWallpapers: Boolean = true) {
 
 /** Applies completed assets in place. There is deliberately no preview or confirmation screen. */
 @Composable
-internal fun renderLocalSpatialWallpaper(motionEnabled: Boolean, width: Float, height: Float,
-    path: String? = null, ownWallpapers: Boolean = true, cloudDepthUrl: String? = null, cloudSceneUrl: String? = null): LocalSpatialHint {
+internal fun renderLocalSpatialWallpaper(
+    motionEnabled: Boolean, width: Float, height: Float,
+    path: String?, spatialEnabled: Boolean, ownWallpapers: Boolean = true,
+    cloudDepthUrl: String? = null, cloudSceneUrl: String? = null,
+): LocalSpatialHint {
     val context = LocalContext.current.applicationContext
-    val preference = rememberLocalWallpaperChoice()
-    val choice = LocalWallpaperChoice(path, preference.spatial &&
+    val choice = LocalWallpaperChoice(path, spatialEnabled &&
         (ownWallpapers || !cloudDepthUrl.isNullOrBlank() || !cloudSceneUrl.isNullOrBlank()))
     val status by LocalSpatialRepository.status.collectAsState()
-    val active = rememberWallpaperActive()
+    val active = (motionEnabled || choice.spatial) && rememberWallpaperActive()
     LaunchedEffect(choice, cloudDepthUrl, cloudSceneUrl) {
         LocalSpatialRepository.prepare(context, choice.path, choice.spatial, cloudDepthUrl = if (ownWallpapers) null else cloudDepthUrl,
             cloudSceneUrl = if (ownWallpapers) null else cloudSceneUrl)
@@ -151,7 +156,11 @@ internal fun renderLocalSpatialWallpaper(motionEnabled: Boolean, width: Float, h
     val pose = rememberSpatialTilt(choice.spatial && scene != null && active, ready)
     val orbit = rememberWallpaperOrbit(motionEnabled, active)
     val reveal = remember(choice.path) { Animatable(0f) }
+    // Only the first image needs a fallback palette. Keep the current look through
+    // later photo transitions and while a flat photo is upgraded to a 3D scene.
+    var wallpaperReady by remember { mutableStateOf(false) }
     LaunchedEffect(scene, active) {
+        if (scene != null) wallpaperReady = true
         if (scene == null) reveal.snapTo(0f)
         else if (active) reveal.animateTo(1f, tween(350))
         else reveal.snapTo(1f)
@@ -160,16 +169,17 @@ internal fun renderLocalSpatialWallpaper(motionEnabled: Boolean, width: Float, h
     Box(Modifier.fillMaxSize()) {
         // Keep this composed through preparation and reveal so its orbit phase is preserved.
         if (scene == null || reveal.value < 1f) AnimatedBackground(choice.path?.let(::File), 0, motionEnabled, width, height,
-            externalOrbit = orbit, spatialOverscan = choice.spatial)
+            externalOrbit = orbit, spatialOverscan = choice.spatial,
+            onPhotoReady = { wallpaperReady = true })
         if (scene != null) Canvas(Modifier.fillMaxSize()) {
             if (size.width <= 0 || size.height <= 0) return@Canvas
             val tilt = pose.offset.value
-            val o = if (motionEnabled) wallpaperOrbit(orbit.value) else 0f to 0f
+            val orbitOffset = if (motionEnabled) wallpaperOrbit(orbit.value) else null
             paint.alpha = (reveal.value * 255).toInt()
             for (layer in scene!!.layers) {
                 drawContext.canvas.nativeCanvas.drawBitmapMesh(layer.bitmap, layer.mesh.columns, layer.mesh.rows,
                     layer.mesh.project(size.width, size.height, layer.bitmap.width, layer.bitmap.height,
-                        tilt.x, tilt.y, o.first, o.second), 0, null, 0, paint)
+                        tilt.x, tilt.y, orbitOffset), 0, null, 0, paint)
             }
         }
     }
@@ -177,7 +187,7 @@ internal fun renderLocalSpatialWallpaper(motionEnabled: Boolean, width: Float, h
         (status is LocalSpatialStatus.Preparing || ready != null && (scene == null || reveal.value < 1f) && !loadFailed || status is LocalSpatialStatus.Idle)
     val failed = choice.spatial && choice.path != null &&
         (loadFailed || (status as? LocalSpatialStatus.Failed)?.source == choice.path)
-    return LocalSpatialHint(pending, failed, (status as? LocalSpatialStatus.Preparing)?.progress) {
+    return LocalSpatialHint(pending, failed, (status as? LocalSpatialStatus.Preparing)?.progress, active, wallpaperReady) {
         loadFailed = false
         LocalSpatialRepository.prepare(context, choice.path, true, retry = true, invalidateCache = ready != null, cloudDepthUrl = if (ownWallpapers) null else cloudDepthUrl,
             cloudSceneUrl = if (ownWallpapers) null else cloudSceneUrl)

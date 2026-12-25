@@ -343,4 +343,9 @@
     <string name="guide_last_refresh_label">ធ្វើ​ឲ្យ​ស្រស់​ដោយ​ជោគជ័យ​ចុងក្រោយ</string>
     <string name="weather_enable_location">បើកទីតាំង</string>
     <string name="weather_location_unavailable">មិនអាចរកទីតាំងបាន</string>
+    <string name="notification_access_prompt_title">កុំឱ្យខកខានការជូនដំណឹង</string>
+    <string name="notification_access_prompt_body">អនុញ្ញាតឱ្យ Comfer អានការជូនដំណឹង ដើម្បីមើលវានៅលើអេក្រង់ដើម មើលផ្លាកសញ្ញាកម្មវិធី និងគ្រប់គ្រងការជូនដំណឹងក្នុងប្រអប់ទទួល។ នៅក្នុងការកំណត់ Android សូមជ្រើស Comfer ហើយបើកសិទ្ធិចូលប្រើការជូនដំណឹង។</string>
+    <string name="notification_access_enable">បើកសិទ្ធិចូលប្រើ</string>
+    <string name="notification_access_later">ពេលក្រោយ</string>
+    <string name="weather_setup_body">មើលសីតុណ្ហភាពបច្ចុប្បន្ននៅលើអេក្រង់ដើម។ Comfer ប្រើទីតាំងប្រហាក់ប្រហែលរបស់អ្នក ដើម្បីទទួលបានព័ត៌មានអាកាសធាតុក្នុងតំបន់ពី Open-Meteo។</string>
 </resources>

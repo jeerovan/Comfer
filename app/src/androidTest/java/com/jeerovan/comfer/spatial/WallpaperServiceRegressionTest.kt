@@ -19,6 +19,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.platform.app.InstrumentationRegistry
+import com.jeerovan.comfer.AnimatedBackground
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.collect
@@ -32,6 +33,50 @@ import java.util.concurrent.atomic.AtomicInteger
 
 class WallpaperServiceRegressionTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun inactiveTiltDoesNotObserveLifecycleAndCanBeEnabledAgain() {
+        lateinit var registry: LifecycleRegistry
+        lateinit var motion: SpatialMotion
+        var enabled by mutableStateOf(false)
+        var visible by mutableStateOf(true)
+        compose.setContent {
+            val owner = remember {
+                object : LifecycleOwner {
+                    override val lifecycle = LifecycleRegistry(this).apply { currentState = Lifecycle.State.RESUMED }
+                }.also { registry = it.lifecycle }
+            }
+            // An unfocused view isolates lifecycle registration from physical sensor availability.
+            val context = LocalContext.current
+            val unfocused = remember(context) { android.view.View(context) }
+            CompositionLocalProvider(LocalLifecycleOwner provides owner, LocalView provides unfocused) {
+                if (visible) {
+                    val pose = rememberSpatialTilt(enabled, "ready-scene")
+                    SideEffect { motion = pose }
+                }
+            }
+        }
+        compose.runOnIdle {
+            assertEquals("Disabled tilt registered a lifecycle observer", 0, registry.observerCount)
+            assertEquals(androidx.compose.ui.geometry.Offset.Zero, motion.offset.value)
+            enabled = true
+        }
+        compose.runOnIdle {
+            assertEquals(1, registry.observerCount)
+            enabled = false
+        }
+        compose.runOnIdle {
+            assertEquals(0, registry.observerCount)
+            assertEquals(androidx.compose.ui.geometry.Offset.Zero, motion.offset.value)
+            registry.currentState = Lifecycle.State.CREATED
+            registry.currentState = Lifecycle.State.RESUMED
+            enabled = true
+        }
+        compose.runOnIdle {
+            assertEquals(1, registry.observerCount)
+            visible = false
+        }
+        compose.runOnIdle { assertEquals(0, registry.observerCount) }
+    }
 
     @Test fun availableRotationVectorIsRegisteredAndReleasedWhenDisabled() {
         // Real sensor events can request frames continuously. Verify the OS
@@ -92,6 +137,42 @@ class WallpaperServiceRegressionTest {
             }
         }
         compose.runOnIdle { assertEquals("Disabled motion must not initialize sensors", 0, queries.get()) }
+    }
+
+    @Test fun wallpaperOnlyObservesPowerWhileItOwnsAnEnabledOrbit() {
+        // A live orbit keeps requesting frames and never becomes idle on its own.
+        compose.mainClock.autoAdvance = false
+        val starts = AtomicInteger()
+        val stops = AtomicInteger()
+        val context = receiverContext({ starts.incrementAndGet() }, { stops.incrementAndGet() })
+        val parentOrbit = mutableDoubleStateOf(0.0)
+        var supplied by mutableStateOf(false)
+        var enabled by mutableStateOf(true)
+        compose.setContent {
+            CompositionLocalProvider(LocalContext provides context) {
+                AnimatedBackground(null, 0, enabled, 100f, 100f,
+                    externalOrbit = if (supplied) parentOrbit else null)
+            }
+        }
+        compose.mainClock.advanceTimeBy(32)
+        compose.waitUntil("Standalone motion needs one receiver", 5_000) { starts.get() == 1 }
+        compose.runOnIdle { supplied = true }
+        compose.mainClock.advanceTimeBy(32)
+        compose.waitUntil("Parent now owns the orbit, release the redundant receiver", 5_000) {
+            stops.get() == 1
+        }
+        compose.runOnIdle {
+            enabled = false
+            supplied = false
+        }
+        compose.mainClock.advanceTimeBy(32)
+        compose.runOnIdle { enabled = true }
+        compose.mainClock.advanceTimeBy(32)
+        compose.waitUntil("Standalone motion must recover", 5_000) { starts.get() == 2 }
+        compose.runOnIdle { enabled = false }
+        compose.mainClock.advanceTimeBy(32)
+        compose.waitUntil("Static wallpaper needs no receiver", 5_000) { stops.get() == 2 }
+        assertEquals(2, starts.get())
     }
 
     @Test fun wallpaperReceiverSetupAndCleanupNeverRunOnMain() {
@@ -268,6 +349,7 @@ class WallpaperServiceRegressionTest {
 
     private fun receiverContext(register: () -> Unit, unregister: () -> Unit): Context =
         object : ContextWrapper(InstrumentationRegistry.getInstrumentation().targetContext) {
+            override fun getApplicationContext(): Context = this
             override fun registerReceiver(receiver: BroadcastReceiver?, filter: IntentFilter?): Intent? {
                 register()
                 return null

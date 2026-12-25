@@ -343,4 +343,9 @@
     <string name="backup_error_access">Η πρόσβαση απορρίφθηκε. Επιλέξτε ξανά το αρχείο ή τον φάκελο και επιτρέψτε την πρόσβαση.</string>
     <string name="weather_enable_location">Ενεργοποίηση τοποθεσίας</string>
     <string name="weather_location_unavailable">Η τοποθεσία δεν είναι διαθέσιμη</string>
+    <string name="notification_access_prompt_title">Μη χάνετε καμία ειδοποίηση</string>
+    <string name="notification_access_prompt_body">Επιτρέψτε στο Comfer να διαβάζει τις ειδοποιήσεις σας για να τις βλέπετε μαζί με τα σήματα εφαρμογών στην αρχική οθόνη και να τις διαχειρίζεστε στα εισερχόμενα. Στις ρυθμίσεις Android, επιλέξτε Comfer και ενεργοποιήστε την πρόσβαση στις ειδοποιήσεις.</string>
+    <string name="notification_access_enable">Ενεργοποίηση πρόσβασης</string>
+    <string name="notification_access_later">Ίσως αργότερα</string>
+    <string name="weather_setup_body">Δείτε την τρέχουσα θερμοκρασία στην αρχική οθόνη. Το Comfer χρησιμοποιεί την κατά προσέγγιση τοποθεσία σας για να λαμβάνει τον τοπικό καιρό από το Open-Meteo.</string>
 </resources>

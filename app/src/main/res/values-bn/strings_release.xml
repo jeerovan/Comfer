@@ -343,4 +343,9 @@
     <string name="backup_error_access">অনুমতি প্রত্যাখ্যাত হয়েছে। ফাইল অথবা ফোল্ডারটি আবার বেছে নিন এবং ব্যবহার অনুমোদন করুন।</string>
     <string name="weather_enable_location">লোকেশন চালু করুন</string>
     <string name="weather_location_unavailable">লোকেশন পাওয়া যাচ্ছে না</string>
+    <string name="notification_access_prompt_title">কোনো বিজ্ঞপ্তি মিস করবেন না</string>
+    <string name="notification_access_prompt_body">হোম স্ক্রিনে বিজ্ঞপ্তি ও অ্যাপের ব্যাজ দেখতে এবং ইনবক্সে বিজ্ঞপ্তি পরিচালনা করতে Comfer-কে বিজ্ঞপ্তি পড়ার অনুমতি দিন। Android সেটিংসে Comfer বেছে নিয়ে বিজ্ঞপ্তিতে অ্যাক্সেস চালু করুন।</string>
+    <string name="notification_access_enable">অ্যাক্সেস চালু করুন</string>
+    <string name="notification_access_later">হয়তো পরে</string>
+    <string name="weather_setup_body">হোম স্ক্রিনে বর্তমান তাপমাত্রা দেখুন। Open-Meteo থেকে স্থানীয় আবহাওয়ার তথ্য পেতে Comfer আপনার আনুমানিক লোকেশন ব্যবহার করে।</string>
 </resources>

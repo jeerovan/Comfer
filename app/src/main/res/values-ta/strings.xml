@@ -16,6 +16,8 @@
     <string name="close">மூடு</string>
     <string name="applications">பயன்பாடுகள்</string>
     <string name="contacts">தொடர்புகள்</string>
+    <string name="contacts_empty">தொடர்புகள் இல்லை</string>
+    <string name="contacts_unavailable">தொடர்புகள் கிடைக்கவில்லை</string>
     <string name="search">தேடல்</string>
 
     <string name="requires_contact_permission">
@@ -319,6 +321,7 @@
     <string name="show_hide_status_bar">நிலைப்பட்டையைக் காட்டு/மறை</string>
     <string name="more_from_jeerovan">Jeerovan-இன் மேலும் பல பயன்பாடுகள்</string>
     <string name="parcel_party_subtitle">உங்களுக்குப் புதிர்கள் பிடிக்குமா?</string>
+    <string name="panic_rush_subtitle">ஒரு சக்கரத்தில் சமநிலையை வைத்திருக்க முடியுமா?</string>
     <string name="fife_subtitle">குறியாக்கப்பட்ட கிளவுட் சேமிப்பு</string>
     <string name="scroll_speed">உருள் வேகம்</string>
     <string name="title_glass_effect">கண்ணாடி விளைவு</string>

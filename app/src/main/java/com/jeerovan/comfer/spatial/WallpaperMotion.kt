@@ -10,6 +10,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
+import androidx.compose.animation.core.withInfiniteAnimationFrameNanos
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -110,8 +111,9 @@ internal fun rememberWallpaperOrbit(enabled: Boolean, active: Boolean): State<Do
     val seconds = remember { mutableDoubleStateOf(0.0) }
     LaunchedEffect(enabled, active) {
         if (enabled && active) {
-            var previous = withFrameNanos { it }
-            while (isActive) withFrameNanos { now ->
+            // Respect the host's infinite animation policy, like an infinite transition.
+            var previous = withInfiniteAnimationFrameNanos { it }
+            while (isActive) withInfiniteAnimationFrameNanos { now ->
                 seconds.doubleValue = (seconds.doubleValue + (now - previous) / 1_000_000_000.0) % 60.0
                 previous = now
             }

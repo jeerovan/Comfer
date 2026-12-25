@@ -343,4 +343,9 @@
     <string name="guide_last_refresh_label">Laatste succesvolle verversing</string>
     <string name="weather_enable_location">Locatie inschakelen</string>
     <string name="weather_location_unavailable">Locatie niet beschikbaar</string>
+    <string name="notification_access_prompt_title">Mis geen enkele melding</string>
+    <string name="notification_access_prompt_body">Geef Comfer toegang om je meldingen te lezen. Zo zie je meldingen en appbadges op je startscherm en beheer je meldingen in je inbox. Kies Comfer in de Android-instellingen en schakel toegang tot meldingen in.</string>
+    <string name="notification_access_enable">Toegang inschakelen</string>
+    <string name="notification_access_later">Misschien later</string>
+    <string name="weather_setup_body">Bekijk de huidige temperatuur op je startscherm. Comfer gebruikt je geschatte locatie om het lokale weer op te halen bij Open-Meteo.</string>
 </resources>

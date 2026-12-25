@@ -47,7 +47,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.ui.platform.testTag
-import com.jeerovan.comfer.notifications.NotificationPreferences
 import com.jeerovan.comfer.notifications.reachableHeightDp
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -137,7 +136,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import com.jeerovan.comfer.ui.theme.ComferTheme
 import com.jeerovan.comfer.utils.CommonUtil.isDefaultLauncher
-import androidx.core.net.toUri
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -147,6 +145,7 @@ import com.jeerovan.comfer.utils.CommonUtil.getKeyTextObject
 import com.jeerovan.comfer.utils.CommonUtil.getShapeFromShape
 import com.jeerovan.comfer.utils.CommonUtil.getShapeFromString
 import com.jeerovan.comfer.utils.CommonUtil.getUriPath
+import com.jeerovan.comfer.utils.CommonUtil.openAppListing
 import com.jeerovan.comfer.utils.CommonUtil.openUrl
 import com.jeerovan.comfer.utils.PebbleShape
 import kotlinx.coroutines.Dispatchers
@@ -185,7 +184,6 @@ class SettingsActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        NotificationPreferences.initialize(this)
         PerformanceTrace.beginAsync("settingsLaunch", launchTraceCookie)
         PerformanceTrace.begin("settingsActivityCreate")
         // Start the activity-scoped snapshot load before Compose first accesses the
@@ -293,7 +291,7 @@ fun SettingsScreen(settingsViewModel: SettingsViewModel, onRefreshIcons: () -> U
             }
         }
     }
-    val requestWeatherLocation = rememberWeatherLocationSetup()
+    val updateWeatherWidget = rememberWeatherWidgetToggle(settingsViewModel)
     var journalPassword by remember { mutableStateOf("") }
     var protectedNotesForBackup by remember { mutableStateOf(false) }
     var showJournalExportPassword by remember { mutableStateOf(false) }
@@ -379,11 +377,6 @@ fun SettingsScreen(settingsViewModel: SettingsViewModel, onRefreshIcons: () -> U
                 }
             }
         }
-    }
-
-    fun updateWeatherWidget(enabled: Boolean) {
-        settingsViewModel.setWeatherWidgetEnabled(enabled)
-        if (enabled) requestWeatherLocation(false)
     }
 
     val leftSwipeApp = settingsState.leftSwipeApp
@@ -732,7 +725,7 @@ fun SettingsScreen(settingsViewModel: SettingsViewModel, onRefreshIcons: () -> U
                             trailingContent = {
                                 Switch(
                                     checked = settingsState.showWeatherWidget,
-                                    onCheckedChange = ::updateWeatherWidget,
+                                    onCheckedChange = updateWeatherWidget,
                                 )
                             },
                             modifier = Modifier.clickable {
@@ -1091,25 +1084,11 @@ fun SettingsScreen(settingsViewModel: SettingsViewModel, onRefreshIcons: () -> U
                 }
                 item {
                     val context = LocalContext.current
-                    val packageName = context.packageName
                     ListItem(
                         headlineContent = { Text(stringResource(R.string.title_feedback)) },
                         leadingContent = { Icon(painter = painterResource(R.drawable.outline_star_rate_24), contentDescription = stringResource(R.string.icon_feedback)) },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                        modifier = Modifier.clickable {
-                            try {
-                                // Try to open the Play Store app directly
-                                val playStoreIntent = Intent(Intent.ACTION_VIEW,
-                                    "market://details?id=$packageName".toUri())
-                                context.startActivity(playStoreIntent)
-                            } catch (_: Exception) {
-                                // If Play Store is not installed, open in a web browser
-                                openUrl(
-                                    "https://play.google.com/store/apps/details?id=$packageName",
-                                    context,
-                                )
-                            }
-                        }
+                        modifier = Modifier.clickable { openAppListing(context) }
                     )
                 }
                 item {

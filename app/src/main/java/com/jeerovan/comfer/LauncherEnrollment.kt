@@ -15,9 +15,16 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.util.UUID
 
+internal enum class JournalPublishMode { SYNC, PREPARE_OFFLINE, REPLAY_ENCRYPTED }
 internal enum class EnrollmentStep { New, Recover, Billing, Renew, Linked }
 internal data class EnrollmentScope(val owner: String, val account: String, val generation: String, val root: JSONObject?, val covered: Boolean = true, val deviceDirectory: Boolean = false) {
     var ownerProof: Boolean? = null
+    var lossReporting = false
+    var reported: String? = null
+    var latestRoot: JSONObject? = null
+    val needsPhrase get() = latestRoot != null && ownerProof == false
+    val canReport get() = lossReporting && reported == null && ownerProof == true
+    var resetOwner: Pair<String,Long>? = null
 }
 internal class WrongRecoveryWords : Exception()
 
@@ -27,6 +34,7 @@ internal class LauncherEnrollment(
     private val stopReportedProcess: () -> Unit = { android.os.Process.killProcess(android.os.Process.myPid()) },
 ) {
     @Volatile private var formatProtocol: Boolean?=null
+    @Volatile private var requestedNoteFormat=2
     @Volatile private var payloadProtocol: Boolean?=null
     private val c = EnrollmentCrypto
     private val dictionary by lazy {
@@ -151,8 +159,17 @@ internal class LauncherEnrollment(
         check(reply.get("version") == 1 && reply.getString("accountId") == s.account &&
             reply.getString("generation") == s.generation && reply.getString("deviceId") == id)
         return when (val status = reply.getString("status")) {
-            "active" -> { onProof(reply.opt("ownerProof") as? Boolean); status }
-            "removed" -> status
+            "active" -> {
+                s.lossReporting = reply.optBoolean("lossReporting")
+                s.reported = reply.optJSONObject("protectionRequired")?.let {
+                    check(it.getInt("keyEpoch")==reply.optInt("keyEpoch",1))
+                    it.getString("deviceId").also { target -> check(target!=id && UUID.fromString(target).toString()==target) }
+                }
+                s.latestRoot = reply.optJSONObject("currentRoot")
+                onProof(reply.opt("ownerProof") as? Boolean)
+                status
+            }
+            "removed" -> { WorkspaceRemoval.block(context,slot(s),id); status }
             "lost_or_stolen" -> {
                 val epoch = reply.get("lossEpoch")
                 check(epoch is Int && epoch > 0)
@@ -162,9 +179,13 @@ internal class LauncherEnrollment(
                     val store = file(s)
                     val saved = requireNotNull(store.read())
                     check(saved.getString("id") == id)
-                    val shouldStop = UnassignedLoss.record(context, digest)
-                    if (saved.remove("ownerSigningSeed") != null) store.write(saved)
-                    if (shouldStop) stopReportedProcess()
+                    if (account.recordLoss(context,slot(s),digest,LauncherHomes.active(context),s.account,s.generation)) {
+                        try {
+                            reviewStore(s).clear()
+                            store.clear()
+                            WorkspaceRemoval.cancelReminders(context)
+                        } finally { stopReportedProcess() }
+                    }
                 }
                 throw BillingResponse(403,"device_reported_lost")
             }
@@ -194,10 +215,77 @@ internal class LauncherEnrollment(
                         .put("operationIds",JSONArray()),id,seed,null)
                 }
             }
+            if (status == "active" && s.needsPhrase && local.has("protection")) {
+                val proposal = JSONObject(local.getJSONObject("protection").getString("body"))
+                if (proposal.getJSONObject("root").getString("ownershipPublicKey") ==
+                        s.latestRoot?.getString("ownershipPublicKey")) {
+                    RandomAccessFile(File(context.noBackupFilesDir,slot(s)+".lock"),"rw").use { guard ->
+                        guard.channel.tryLock().use { lock ->
+                            checkNotNull(lock)
+                            val saved = requireNotNull(file(s).read())
+                            check(saved.getString("id")==id && saved.getBoolean("active"))
+                            adopt(s,saved,c.decode(saved.getJSONObject("protection").getString("entropy"),32))
+                        }
+                    }
+                }
+            }
             if (status == "active" || s.covered) InstallationLossWatch.remember(context,account.origin,s,slot(s),id,seed)
+            if (status == "active") WorkspaceRemoval.resume(context,slot(s),id)
             return if (s.covered) EnrollmentStep.Linked else EnrollmentStep.Renew
         } finally { seed.fill(0) }
     }
+
+    private fun resetEligibility(s: EnrollmentScope, response: JSONObject) {
+        if (s.account.isEmpty()) return
+        if (InstallationLossWatch.hasWorkspace(context,account.origin,s.account,slot(s)))
+            throw BillingResponse(409,"retirement_pending")
+        if (response.opt("resetAvailable") == true && s.root != null && !WorkspaceRemoval.locked &&
+            file(s).read() == null && !InstallationLossWatch.hasWorkspace(context,account.origin,s.account))
+            s.resetOwner = account.localOwner()?.takeIf { it.first == s.owner }
+    }
+
+    private fun requireReset(s: EnrollmentScope): Pair<String,Long> {
+        val owner = requireNotNull(s.resetOwner)
+        check(owner == account.localOwner() && s.root != null && !WorkspaceRemoval.locked &&
+            file(s).read() == null && !InstallationLossWatch.hasWorkspace(context,account.origin,s.account))
+        return owner
+    }
+
+    private suspend fun reset(s: EnrollmentScope, code: String?, current: () -> Boolean) =
+        withContext(Dispatchers.IO) {
+            val owner = requireReset(s)
+            val name = slot(s)
+            RandomAccessFile(File(context.noBackupFilesDir,"$name.lock"),"rw").use { file ->
+                file.channel.tryLock().use { guard ->
+                    checkNotNull(guard)
+                    val intent = BillingSessionFile(context,"$name.reset",name)
+                    val saved = intent.read()?.getString("requestId")
+                    val id = saved ?: UUID.randomUUID().toString()
+                    val body = JSONObject().put("version",1).put("requestId",id).put("generation",s.generation)
+                    fun verify() {
+                        check(current() && owner == requireReset(s) && intent.read()?.getString("requestId") == id)
+                    }
+                    if (code == null) {
+                        intent.write(JSONObject().put("requestId",id))
+                        verify()
+                    } else check(saved == id && Regex("[0-9]{6}").matches(code))
+                    val result = if (code == null)
+                        account.enrollmentRequest("sync/reset/prepare", body, s.owner).second
+                    else account.confirmReset(owner,code,body.put("confirm",true),::verify)
+                    verify()
+                    check(result.get("version")==1 && result.getString("generation")==s.generation &&
+                        result.getString("resetDigest")==c.hex(id.toByteArray()) &&
+                        result.getString("state")== (if(code==null) "verify_email" else "accepted"))
+                    if (code == null) account.send(account.resetEmail(owner)) else {
+                        s.resetOwner = null
+                        intent.clear()
+                    }
+                }
+            }
+        }
+
+    suspend fun requestResetCode(s: EnrollmentScope, current: () -> Boolean) = reset(s,null,current)
+    suspend fun confirmReset(s: EnrollmentScope, code: String, current: () -> Boolean) = reset(s,code,current)
 
     suspend fun prepare(): Pair<EnrollmentScope,EnrollmentStep> = withContext(Dispatchers.IO) {
         val (owner,result) = try {
@@ -208,6 +296,7 @@ internal class LauncherEnrollment(
             check(preview.getInt("version")==1 && preview.has("recovery"))
             val root=preview.optJSONObject("recovery")
             val s=EnrollmentScope(subject,root?.getString("accountId").orEmpty(),root?.getString("generation").orEmpty(),root,false,preview.optBoolean("deviceDirectory"))
+            resetEligibility(s,preview)
             val local = if (root != null) file(s).read() else null
             return@withContext s to when {
                 local?.optBoolean("active") == true -> checkSavedGrant(s,local)
@@ -218,6 +307,7 @@ internal class LauncherEnrollment(
         }
         check(result.getInt("version")==1 && result.has("root"))
         val scope = EnrollmentScope(owner,result.getString("accountId"),result.getString("generation"),result.optJSONObject("root"),deviceDirectory=result.optBoolean("deviceDirectory"))
+        resetEligibility(scope,result)
         val local = file(scope).read()
         val step = when {
             local?.optBoolean("active") == true -> checkSavedGrant(scope,local)
@@ -242,7 +332,7 @@ internal class LauncherEnrollment(
             lockFile.channel.tryLock().use { lock ->
                 checkNotNull(lock)
                 frozen.read()?.let { it to true } ?: run {
-                    val master = c.decode(local.getString("master"), 32)
+                    val master = c.storedMasters(local)
                     val identity = c.decode(local.getString("identity"), 32)
                     try {
                         val operation = UUID.randomUUID().toString()
@@ -284,8 +374,8 @@ internal class LauncherEnrollment(
 
     private fun notesStore() = NotesStore(NotesDatabase.get(context))
 
-    suspend fun reviewExistingNotes(s:EnrollmentScope, visible:()->Boolean):LauncherNotesReview =
-        withContext(Dispatchers.IO) { noteSyncMutex.withLock {
+    private suspend fun reviewExistingNotes(s:EnrollmentScope, visible:()->Boolean):LauncherNotesReview =
+        withContext(Dispatchers.IO) {
             val owner=requireNotNull(account.localOwner())
             check(owner.first==s.owner && s.covered && visible())
             val slot=slot(s)
@@ -305,7 +395,7 @@ internal class LauncherEnrollment(
                 if (id in localIds && (fileSlot!=slot || id !in source.linked)) throw NotesConflict()
             }
             val seed=c.decode(grant.getString("seed"),32)
-            val master=c.decode(grant.getString("master"),32)
+            val master=c.storedMasters(grant)
             val identity=c.decode(grant.getString("identity"),32)
             try {
                 fun guard() {
@@ -320,10 +410,10 @@ internal class LauncherEnrollment(
                     if(notes.mergeSource(slot)!=source) throw NotesConflict()
                 }
             } finally { seed.fill(0); master.fill(0); identity.fill(0) }
-        } }
+        }
 
-    suspend fun confirmExistingNotes(s:EnrollmentScope, review:LauncherNotesReview, visible:()->Boolean) =
-        withContext(Dispatchers.IO) { noteSyncMutex.withLock {
+    private suspend fun confirmExistingNotes(s:EnrollmentScope, review:LauncherNotesReview, visible:()->Boolean) =
+        withContext(Dispatchers.IO) {
             val slot=slot(s)
             check(visible() && review.slot==slot && account.localOwner()==review.owner && creationScope()==slot)
             val grant=requireNotNull(file(s).read())
@@ -349,10 +439,33 @@ internal class LauncherEnrollment(
             } catch (cancel:kotlinx.coroutines.CancellationException) { throw cancel }
               catch (_:Exception) { throw NotesMergeAlreadyAccepted(false) }
             if(notes.dao.mergeState(slot)?.safety!=null) throw NotesMergeAlreadyAccepted(false)
-        } }
+        }
+
+    /** Home may run without a Notes Activity or a viewing credential. */
+    internal suspend fun syncNotesFromHome() {
+        if (WorkspaceRemoval.locked) return
+        val slot = creationScope() ?: return
+        val notes = notesStore()
+        if (notes.dao.state()?.moduleLocked == true) {
+            replayProtectedNotes(notes)
+            return
+        }
+        notes.initialize()
+        syncEnrolledNotes(notes, background = true) {
+            !WorkspaceRemoval.locked && creationScope() == slot
+        }
+    }
 
     /** Cloud opt-in authorizes a keep-both merge. Existing grants resume it on foreground or reconnect. */
-    suspend fun syncEnrolledNotes(notes: NotesStore, prepared: EnrollmentScope? = null, current: () -> Boolean = { true }) {
+    suspend fun syncEnrolledNotes(
+        notes: NotesStore,
+        prepared: EnrollmentScope? = null,
+        background: Boolean = false,
+        current: () -> Boolean = { true },
+    ) {
+        notes.finishInterruptedNotes()
+        replayProtectedNotes(notes)
+        if (!background && NotesSession.unlocked()) prepareProtectedNotes(notes)
         val localScope = creationScope()
         if (localScope == null || notes.dao.mergeState(localScope) != null) {
             refreshPublishedNotes(notes)
@@ -363,8 +476,13 @@ internal class LauncherEnrollment(
         // Finish earlier publications first. The snapshot rejects unacknowledged or foreign links.
         refreshPublishedNotes(notes)
         try {
-            val snapshot = reviewExistingNotes(scope, current)
-            confirmExistingNotes(scope, snapshot, current)
+            // Home and Notes may start together. Keep the first snapshot and
+            // confirmation in one critical section so a waiter sees the
+            // accepted merge before it can review the same source again.
+            noteSyncMutex.withLock {
+                val snapshot = reviewExistingNotes(scope, current)
+                confirmExistingNotes(scope, snapshot, current)
+            }
         } catch (accepted: NotesMergeAlreadyAccepted) {
             if (!accepted.verified && current()) refreshPublishedNotes(notes)
         }
@@ -372,7 +490,7 @@ internal class LauncherEnrollment(
 
     suspend fun syncAfterEnrollment(scope: EnrollmentScope, current: () -> Boolean): Boolean {
         val notes = notesStore()
-        syncEnrolledNotes(notes, scope, current)
+        syncEnrolledNotes(notes, scope, current = current)
         return notes.dao.mergeState(slot(scope))?.let { it.safety == null } == true
     }
 
@@ -380,11 +498,12 @@ internal class LauncherEnrollment(
         val notes=notesStore()
         val slot=slot(s)
         check(creationScope()==slot)
+        notes.finishInterruptedNotes()
         refreshPublishedNotes(notes)
         notes.dao.mergeState(slot)?.let { it.safety==null }==true
     }
 
-    private companion object { val noteSyncMutex = Mutex(); val taskSyncMutex = Mutex() }
+    private companion object { val noteSyncMutex = Mutex(); val taskSyncMutex = Mutex(); val layoutMutex = Mutex() }
     private var notesScope: Pair<Pair<String,Long>,EnrollmentScope>? = null
 
     // A foreground coordinator retains only authenticated IDs and revisions. A new
@@ -407,13 +526,19 @@ internal class LauncherEnrollment(
     suspend fun refreshPublishedNotes(notes: com.jeerovan.comfer.notes.NotesStore) =
         noteSyncMutex.withLock { syncPublishedNotes(notes) }
 
-    private suspend fun syncPublishedNotes(notes: com.jeerovan.comfer.notes.NotesStore) = withContext(Dispatchers.IO) {
+    internal suspend fun replayProtectedNotes(notes: NotesStore) {
+        val slot=creationScope() ?: return
+        if(notes.dao.state()?.moduleLocked!=true && notes.dao.preparedProtectedNotes(slot).isEmpty() && notes.dao.linkedProtectedIds(slot).isEmpty()) return
+        noteSyncMutex.withLock { syncPublishedNotes(notes,preparedOnly=true) }
+    }
+
+    private suspend fun syncPublishedNotes(notes: NotesStore, preparedOnly:Boolean=false) = withContext(Dispatchers.IO) {
         val files = context.noBackupFilesDir.listFiles { f ->
             f.name.startsWith("comfer.enrollment.v1.") && f.name.contains(".note.")
         }.orEmpty()
-        if (files.isEmpty() && !notes.dao.hasNewPublications() && !notes.dao.hasMerge() && !notes.dao.hasPurges()) return@withContext
+        if (!preparedOnly && files.isEmpty() && !notes.dao.hasNewPublications() && !notes.dao.hasMerge() && !notes.dao.hasPurges()) return@withContext
         val owner = account.localOwner() ?: return@withContext
-        val scope = notesScope?.takeIf { it.first == owner }?.second ?: run {
+        val scope = (if(preparedOnly) activeEnrollmentScope(owner) ?: return@withContext else notesScope?.takeIf { it.first == owner }?.second) ?: run {
             val result = account.enrollmentRequest("enrollment/prepare",JSONObject().put("version",1),owner.first).second
             check(result.getInt("version") == 1)
             EnrollmentScope(owner.first,result.getString("accountId"),result.getString("generation"),null)
@@ -424,14 +549,18 @@ internal class LauncherEnrollment(
         fun associatedFiles() = context.noBackupFilesDir.listFiles().orEmpty().filter { it.name.startsWith(prefix) &&
             runCatching { UUID.fromString(it.name.removePrefix(prefix)).toString() == it.name.removePrefix(prefix) }.getOrDefault(false) }
         val newIds = notes.dao.newPublications(slot)
-        val merge=notes.dao.mergeState(slot)
-        if (newIds.isEmpty() && associatedFiles().isEmpty() && merge==null && notes.dao.purges(slot).isEmpty()) return@withContext
+        val savedMerge=notes.dao.mergeState(slot)
+        val preparedIds=notes.dao.preparedProtectedNotes(slot)
+        val protectedIds=if(preparedOnly) notes.dao.linkedProtectedIds(slot) else emptyList()
+        val discoverLocked=preparedOnly && notes.dao.state()?.moduleLocked==true
+        if (preparedOnly && !discoverLocked && preparedIds.isEmpty() && protectedIds.isEmpty()) return@withContext
+        if (!discoverLocked && protectedIds.isEmpty() && preparedIds.isEmpty() && newIds.isEmpty() && associatedFiles().isEmpty() && savedMerge==null && notes.dao.purges(slot).isEmpty()) return@withContext
         val grant = file(scope).read()?.takeIf { it.optBoolean("active") } ?: return@withContext
         val device = grant.getString("id")
         val loss = c.hex(c.tuple(slot,device))
         if (UnassignedLoss.recorded(context,loss)) return@withContext
         val seed = c.decode(grant.getString("seed"),32)
-        val master = c.decode(grant.getString("master"),32)
+        val master = c.storedMasters(grant)
         val identity = c.decode(grant.getString("identity"),32)
         val job = coroutineContext[kotlinx.coroutines.Job]!!
         try {
@@ -444,18 +573,31 @@ internal class LauncherEnrollment(
                     account.applyForVerifiedSession(owner) { kotlinx.coroutines.runBlocking { action() } }
                 }
             }
+            val merge = if (savedMerge != null && savedMerge.device != device) {
+                account.ensureVerifiedSession(owner)
+                verified {
+                    check(!WorkspaceRemoval.locked && creationScope() == slot)
+                    check(notes.dao.replaceMergeDevice(slot,savedMerge.device,device) == 1)
+                }
+                confirmedHeads = null
+                savedMerge.copy(device=device, discoveryReady=false, discoveryCursor=null)
+            } else savedMerge
             var binReady:Boolean?=null
             var positionedReady=false
             var formatReady=false
+            var checklistReady=false
             var payloadReady=false
             var heldBin=false
             var needsNotesUpgrade=false
             var capabilityPage:JSONObject?=null
             var orderSupported=false
             var orderReady=false
+            var labelHint:JSONObject?=null
             fun observeCapabilities(reply:JSONObject):JSONObject {
+                if(reply.has("labelCursor")) labelHint=reply
                 if(reply.has("noteFormatSyncReady")) formatProtocol=true
                 formatReady=reply.optBoolean("noteFormatSyncReady")
+                checklistReady=formatReady && reply.optBoolean("noteChecklistSyncReady")
                 if(reply.has("notePayloadSyncReady")) payloadProtocol=true
                 payloadReady=reply.optBoolean("notePayloadSyncReady")
                 positionedReady=reply.optBoolean("photoPositionSyncReady")
@@ -463,6 +605,13 @@ internal class LauncherEnrollment(
                 orderSupported=reply.has("datedNoteOrderReady")
                 orderReady=reply.optBoolean("datedNoteOrderReady")
                 return reply
+            }
+            suspend fun transferLabels() {
+                val hint = labelHint ?: return
+                if (merge == null || merge.device != device || notes.dao.mergeState(slot)?.safety != null) return
+                syncNoteLabels(notes,slot,scope,master,hint,::verified) { body ->
+                    signed(scope,"sync/labels",body,device,seed,null)
+                }
             }
             fun binAllowed():Boolean {
                 binReady?.let { return it }
@@ -483,12 +632,9 @@ internal class LauncherEnrollment(
                 job.ensureActive()
                 check(account.localOwner()==owner && creationScope()==slot)
             }
-            val assets=LauncherNotePhotos(context,slot,scope,master,::photoGuard,
-                { path,body -> signed(scope,path,body,device,seed,null) },
-                { lease,bytes -> account.uploadPhotoPart(scope.generation,lease,scope.owner,bytes) { token,path ->
-                    deviceHeaders(scope,device,seed,token,"PUT",path,bytes)
-                } })
+            val assets=LauncherNotePhotos(context,slot,scope,master,::photoGuard)
             val payloads=payloadTransfers(scope,device,seed,::photoGuard)
+            val outbox=ProtectedNoteOutbox(context,slot)
             val readPhoto=photoReader(scope,device,seed,master,::photoGuard,assets::received)
             val preparedPhotos=mutableMapOf<String,Map<String,Pair<String,JSONObject>>>()
             suspend fun preparePhotos(id:String) {
@@ -496,7 +642,7 @@ internal class LauncherEnrollment(
                 val head=notes.dao.syncHead(slot,id) ?: return
                 if(head.pendingUpload!=null || (head.cloudRevision>0 && notes.matchesConfirmedHead(head,head.cloudRevision))) return
                 val note=notes.note(id) ?: return
-                if(!note.supportsPhotoOrPlainSync() || note.content.images.isEmpty() || (!formatReady && note.content.marks.isNotEmpty())) return
+                if(!note.supportsPhotoOrPlainSync() || note.content.images.isEmpty() || (!formatReady && note.content.marks.isNotEmpty()) || (!checklistReady && note.content.hasChecklistIds)) return
                 // Read the grant and stage assets before entering the verified Room
                 // transaction. Its thread must never reacquire the outer loss lock.
                 preparedPhotos[id]=note.content.images.associate { image ->
@@ -504,7 +650,7 @@ internal class LauncherEnrollment(
                 }
             }
             fun freezeMember(note:com.jeerovan.comfer.notes.Note,edit:com.jeerovan.comfer.notes.NoteEdit,base:Long,op:String):JSONObject? {
-                if (!formatReady && note.content.marks.isNotEmpty()) return null
+                if ((!formatReady && note.content.marks.isNotEmpty()) || (!checklistReady && note.content.hasChecklistIds)) return null
                 val stage = if(payloadReady) payloads::stage else null
                 if(note.content.images.isEmpty()) return if(base==0L) c.newNoteMember(scope,note,edit.id,op,master,identity,edit,stage)
                     else c.updatedNoteMember(scope,note,edit,op,base,master,identity,stage)
@@ -533,11 +679,12 @@ internal class LauncherEnrollment(
                 },
                 { orders -> verified { notes.acceptGroupOrder(slot,orders) } },
                 { verified {} },payloads::read)
+            var preparedPacket:PublishedUpload?=null
             fun submit(path:String,body:JSONObject):JSONObject {
                 if(path=="sync/operations"){
                     if (needsNotesUpgrade) throw BillingResponse(426,"note_order_upgrade_required")
                     val member=body.getJSONArray("members").getJSONObject(0)
-                    if((member.optJSONObject("envelope")?.optInt("schemaVersion") in setOf(2,4,6,8,10) || member.getString("action")=="delete") &&
+                    if((member.optJSONObject("envelope")?.optInt("schemaVersion") in setOf(2,4,6,8,10,12,14) || member.getString("action")=="delete") &&
                         !binAllowed()){
                         heldBin=true
                         throw BillingResponse(409,"bin_waiting_for_devices")
@@ -546,7 +693,11 @@ internal class LauncherEnrollment(
                 return try {
                     if(path=="sync/operations") {
                         binAllowed()
-                        if(orderSupported) orderWriter.content(body)
+                        if(orderSupported) {
+                            val packet=preparedPacket
+                            if(packet==null) orderWriter.content(body)
+                            else orderWriter.content(body) { packet.placement ?: throw com.jeerovan.comfer.notes.NotesLocked() }
+                        }
                         else signed(scope,path,JSONObject(body.toString()).apply { remove("noteOrderVersion") },device,seed,null)
                     } else signed(scope,path,body,device,seed,null)
                 } catch(e:BillingResponse){
@@ -572,7 +723,11 @@ internal class LauncherEnrollment(
                             payloads.upload(box)
                         } else {
                             if(!positionedReady) throw BillingResponse(409,"photo_waiting_for_devices")
-                            assets.upload(id)
+                            assets.upload(id,
+                                { path,request -> signed(scope,path,request,device,seed,null) },
+                                { lease,bytes -> account.uploadPhotoPart(scope.generation,lease,scope.owner,bytes) { token,path ->
+                                    deviceHeaders(scope,device,seed,token,"PUT",path,bytes)
+                                } })
                         }
                     }
                 }
@@ -583,7 +738,7 @@ internal class LauncherEnrollment(
                     val byteCount = encoded.length.toLong() * 3 / 4
                     val oversizedLegacyPacket = e.status == 400 && e.reason=="invalid_encoding" &&
                         byteCount in (256*1024+1).toLong()..(256*1024+16).toLong()
-                    if (e.requiresNotesUpgrade || oversizedLegacyPacket) verified {
+                    if (preparedPacket==null && (e.requiresNotesUpgrade || oversizedLegacyPacket)) verified {
                         if (upload.base == 0L) {
                             val operation = body.getString("operationId")
                             BillingSessionFile(context,"$prefix$operation",slot).clear()
@@ -602,12 +757,124 @@ internal class LauncherEnrollment(
                 check(accepted.getString("kind")=="note" && accepted.getString("id")==member.getString("id") &&
                     accepted.getString("revision")==revision.toString())
                 verified {
-                    notes.acknowledgePublishedNote(slot,upload,revision)
+                    if(preparedPacket!=null) notes.acknowledgePreparedNote(slot,upload,revision)
+                    else notes.acknowledgePublishedNote(slot,upload,revision)
                     member.optJSONObject("envelope")?.let { payloads.acknowledged(it,upload.base==0L) }
                     orderWriter.acknowledged(member.getString("id"),body.getString("operationId"))
                 }
             }
-            syncNotePurges(notes,slot,scope,identity,
+            fun indexCreation(id:String,upload:PublishedUpload,operation:String) {
+                // Keep the established publication index for subsequent remote reads.
+                synchronized(InstallationLossWatch) {
+                    check(account.localOwner() == owner && !UnassignedLoss.recorded(context,loss))
+                    val link = BillingSessionFile(context,"$prefix$operation",slot)
+                    val existing = link.read()
+                    if (existing == null) link.write(JSONObject().put("sourceId",id).put("body",upload.body))
+                    else check(existing.getString("sourceId")==id && existing.getString("body")==upload.body)
+                }
+            }
+            val staleProtected=mutableSetOf<String>()
+            suspend fun sendPrepared(id:String):Boolean {
+                val packet=notes.preparedProtectedNote(slot,id) ?: return false
+                if(packet.collisionCopy?.acknowledged==true) return false
+                val logicalId=packet.collisionCopy?.id ?: id
+                val body=JSONObject(packet.body)
+                val member=body.getJSONArray("members").getJSONObject(0)
+                val schema=member.optJSONObject("envelope")?.optInt("schemaVersion")
+                if(member.optString("action")!="put") return false
+                check(body.getString("generation")==scope.generation && member.getString("id")==c.noteIdentity(identity,logicalId))
+                if(creationScope()!=slot || account.localOwner()!=owner) return false
+                binAllowed()
+                if(!protectedNoteUploadReady(schema,positionedReady,formatReady,checklistReady)) return false
+                if(member.getJSONObject("envelope").has("payloadObject") && !payloadReady) return false
+                check(member.getString("baseRevision")==packet.base.toString())
+                if(packet.base==0L) indexCreation(logicalId,packet,body.getString("operationId"))
+                preparedPacket=packet
+                try { send(packet) }
+                catch (_:com.jeerovan.comfer.notes.NotesLocked) { return false /* Older packet needs local order on authorized open. */ }
+                catch (failure:BillingResponse) {
+                    if(failure.status==409 && failure.reason in setOf("photo_waiting_for_devices","note_format_waiting_for_devices","note_payload_waiting_for_devices")) return false
+                    if(failure.status!=409 || failure.reason!="stale_revision") throw failure
+                    if(packet.base>0) { staleProtected.add(id);return false }
+                    // Receipts precede revision checks on the Worker. Verify the competing head
+                    // before allocating a new logical ID or retiring the rejected operation.
+                    val wire=member.getString("id")
+                    val state=signed(scope,"sync/state",JSONObject().put("version",1).put("generation",scope.generation)
+                        .put("identities",JSONArray().put(JSONObject().put("kind","note").put("id",wire))),device,seed,null)
+                    val entities=state.getJSONArray("entities")
+                    check(state.getInt("version")==1 && state.getString("generation")==scope.generation && entities.length()==1)
+                    val peer=entities.getJSONObject(0)
+                    val op=body.getString("operationId")
+                    check(peer.getString("id")==wire && peer.getString("kind")=="note" && peer.getString("revision").toLong()>0 &&
+                        peer.getString("action") in setOf("put","delete") && canonicalNoteId(peer.getString("operationId")) &&
+                        peer.getString("operationId")!=op)
+                    var retry=false
+                    verified {
+                        BillingSessionFile(context,"$prefix$op",slot).clear()
+                        orderWriter.acknowledged(wire,op)
+                        retry=outbox.change(notes,id) { stage ->
+                            notes.retargetRejectedProtectedCreation(slot,packet) { target,saved ->
+                                protectedCreationCopy(scope,saved,target,master,identity,outbox::read,stage)
+                            }
+                        }
+                    }
+                    return retry
+                } finally { preparedPacket=null }
+                return true
+            }
+            for (id in preparedIds) {
+                // Acknowledging a packet can expose the most recent confirmed offline edit.
+                if(sendPrepared(id)) sendPrepared(id)
+            }
+            if(preparedOnly) {
+                fun receive(withPins:Boolean) = pullProtectedNoteHeads(scope,slot,protectedIds,identity,
+                    BillingSessionFile(context,"$slot.protected-feed.$device",slot),merge?.discoveryCursor,
+                    {path,body ->
+                        if(withPins) body.put("noteObjectReferences",true)
+                        signed(scope,path,body,device,seed,null).also {
+                            if (path == "sync/feed") observeCapabilities(it)
+                        }
+                    }, withObjectPins=withPins,
+                    discover=if(discoverLocked) { row,linkedId ->
+                        stageProtectedDiscovery(notes,row,linkedId,withPins,::verified,payloads::read) { id ->
+                            photoGuard()
+                            downloadPinnedNotePhoto(scope,device,seed,id,::photoGuard)
+                        }
+                    } else null) { rows,checkpoint ->
+                    verified { if(rows.isNotEmpty()) notes.receiveProtectedNotes(rows);checkpoint?.invoke() }
+                }
+                if(discoverLocked || protectedIds.isNotEmpty()) {
+                    try { receive(discoverLocked) } catch(e:BillingResponse) {
+                        if(!discoverLocked || e.status!=400 || e.reason!="invalid_request") throw e
+                        // The legacy checkpoint must not stand in for a snapshot that includes object pins.
+                        receive(false)
+                    }
+                }
+                for(id in staleProtected.toList()) {
+                    var resolved=false
+                    verified {
+                        resolved=outbox.change(notes,id) { stage ->
+                            val wire=c.noteIdentity(identity,id)
+                            val row=notes.dao.discovery(slot,wire)
+                            val box=row?.let { JSONObject(it.member).optJSONObject("envelope") }
+                            val bytes=if(row!=null && box?.has("payloadObject")==true)
+                                ProtectedNoteBody(row,box).load(notes) else null
+                            notes.resolveProtectedUpdate(slot,id) { local,peer ->
+                                val readRemote: ((JSONObject)->ByteArray)? = if(bytes!=null &&
+                                    row?.operation==peer.operation && row.revision==peer.revision) { _ -> bytes } else null
+                                resolveProtectedNoteConflict(scope,local,peer,master,identity,outbox::read,stage,readRemote)
+                            }
+                        }
+                    }
+                    if(resolved) sendPrepared(id)
+                }
+                // The ledger can advance while viewing is locked. prepareLabels
+                // projects the assignments onto protected rows at the next unlock.
+                transferLabels()
+                return@withContext
+            }
+            val purgeReader=LauncherNoteSnapshot(scope,master,identity,::submit).withPhotos(readPhoto,payloads::read)
+            syncNotePurges(notes,slot,scope,identity,master,purgeReader,
                 ::submit,::verified,orderWriter::acknowledged)
             suspend fun publishCreation(id:String):String? {
                 job.ensureActive()
@@ -619,17 +886,10 @@ internal class LauncherEnrollment(
                     val member = try { freezeMember(note,edit,0L,operation) ?: return@freezeNewPublication null }
                     catch (_:PlainNoteTooLarge) { return@freezeNewPublication null }
                     JSONObject().put("version",1).put("generation",scope.generation).put("operationId",operation)
-                        .put("noteOrderVersion",2).put("members",JSONArray().put(member)).apply { if(formatProtocol==true) put("noteFormatVersion",1); if(positionedReady) put("notePhotoVersion",2); if(payloadProtocol==true) put("notePayloadVersion",1) }.toString()
+                        .put("noteOrderVersion",2).put("members",JSONArray().put(member)).apply { if(formatProtocol==true) put("noteFormatVersion",if (note.content.hasChecklistIds) 2 else 1); if(positionedReady) put("notePhotoVersion",2); if(payloadProtocol==true) put("notePayloadVersion",1) }.toString()
                 } ?: return null
                 val operation = JSONObject(upload.body).getString("operationId")
-                // Keep the established publication index for subsequent remote reads.
-                synchronized(InstallationLossWatch) {
-                    check(account.localOwner() == owner && !UnassignedLoss.recorded(context,loss))
-                    val link = BillingSessionFile(context,"$prefix$operation",slot)
-                    val existing = link.read()
-                    if (existing == null) link.write(JSONObject().put("sourceId",id).put("body",upload.body))
-                    else check(existing.getString("sourceId")==id && existing.getString("body")==upload.body)
-                }
+                indexCreation(id,upload,operation)
                 try { send(upload) } catch (e:BillingResponse) {
                     if (e.requiresNotesUpgrade || (e.status==409 && e.reason in setOf("bin_waiting_for_devices","photo_waiting_for_devices","note_payload_waiting_for_devices","note_format_waiting_for_devices"))) return null
                     if (e.status != 409 || e.reason != "stale_revision") throw e
@@ -754,14 +1014,16 @@ internal class LauncherEnrollment(
                         if (head.optString("action")=="delete") {
                             val revision=head.getString("revision").toLong()
                             check(revision>1 && !head.has("envelope") && canonicalNoteId(head.getString("operationId")))
-                            return@mapIndexedNotNull com.jeerovan.comfer.notes.PublishedNoteChange(source.note,revision,null)
+                            val marker=purgeReader.openDeletion(head,head.getString("operationId"))
+                            return@mapIndexedNotNull com.jeerovan.comfer.notes.PublishedNoteChange(
+                                source.note,revision,null,marker?.first,replacement=marker?.second)
                         }
                         if (head.optString("action")!="put") return@mapIndexedNotNull null
                         val revision=head.getString("revision").toLong()
                         check(revision>0)
                         val localHead=heads[source]
                         val envelope = head.getJSONObject("envelope")
-                        val referencesObjects = envelope.has("payloadObject") || envelope.getInt("schemaVersion") in setOf(3,4,5,6,9,10)
+                        val referencesObjects = envelope.has("payloadObject") || envelope.getInt("schemaVersion") in setOf(3,4,5,6,9,10,13,14)
                         if (referencesObjects && localHead!=null && notes.matchesConfirmedHead(localHead,revision)) {
                             observed[source.wire]=revision
                             return@mapIndexedNotNull null
@@ -797,7 +1059,7 @@ internal class LauncherEnrollment(
                             val member = try { freezeMember(note,edit,base,operation) ?: return@reconcilePublishedNotes null }
                             catch (_:PlainNoteTooLarge) { return@reconcilePublishedNotes null }
                             JSONObject().put("version",1).put("generation",scope.generation)
-                                .put("operationId",operation).put("noteOrderVersion",2).put("members",JSONArray().put(member)).apply { if(formatProtocol==true) put("noteFormatVersion",1); if(positionedReady) put("notePhotoVersion",2); if(payloadProtocol==true) put("notePayloadVersion",1) }.toString()
+                                .put("operationId",operation).put("noteOrderVersion",2).put("members",JSONArray().put(member)).apply { if(formatProtocol==true) put("noteFormatVersion",if (note.content.hasChecklistIds) 2 else 1); if(positionedReady) put("notePhotoVersion",2); if(payloadProtocol==true) put("notePayloadVersion",1) }.toString()
                         }
                     }
                     val stale = mutableSetOf<String>()
@@ -847,6 +1109,9 @@ internal class LauncherEnrollment(
                     confirmedHeads=ConfirmedHeads(owner,slot,device,merge.discoveryCursor,observed)
                 }
             }
+            // Reconciliation can turn a later edit of a retired ID into a
+            // new creation. Publish it now, even if no further UI event occurs.
+            for (id in notes.dao.newPublications(slot) - newIds.toSet()) publishCreation(id)
             // A signed head can acknowledge an upload after a lost reply. Its encrypted
             // membership packet can then be removed even if there is no subsequent edit.
             val packetPrefix="$slot.order.member."
@@ -860,6 +1125,7 @@ internal class LauncherEnrollment(
                 }
             }
             if (needsNotesUpgrade) throw BillingResponse(426,"note_order_upgrade_required")
+            transferLabels()
             if (merge!=null && notes.dao.mergeState(slot)?.safety==null && notes.dao.state()?.moduleLocked!=true) {
                 val readerMark=BillingSessionFile(context,"$slot.order.reader",slot)
                 val generation=notes.dao.state()?.generation ?: 0L
@@ -887,7 +1153,7 @@ internal class LauncherEnrollment(
             val loss=c.hex(c.tuple(slot,device))
             val job=coroutineContext[kotlinx.coroutines.Job]!!
             val seed=c.decode(grant.getString("seed"),32)
-            val master=c.decode(grant.getString("master"),32)
+            val master=c.storedMasters(grant)
             val identity=c.decode(grant.getString("identity"),32)
             try {
                 fun verified(action:suspend ()->Unit) {
@@ -906,12 +1172,75 @@ internal class LauncherEnrollment(
 
     private suspend fun prepareJournalAccess(owner: Pair<String,Long>, grant: JSONObject, loss: String) {
         check(grant.optBoolean("active") && !UnassignedLoss.recorded(context, loss))
-        if (com.jeerovan.comfer.journals.JournalProtection.requiresAuthentication(context))
-            com.jeerovan.comfer.journals.JournalProtection.requireAuthorization()
         account.ensureVerifiedSession(owner)
     }
 
-    /** The reader pilot is independent from the established creation-only build. */
+    private fun openJournalRead(scope: EnrollmentScope, slot: String, store: JournalStore, member: JSONObject,
+                                op: String, master: ByteArray, identity: ByteArray, readText: (JSONObject) -> ByteArray,
+                                readPhoto: (JSONObject) -> ByteArray): JournalRead {
+        val revision = member.getLong("revision")
+        check(revision > 0 && member.getString("kind") == "journal")
+        if (member.getString("action") == "delete") {
+            val marker = c.openTaskDeletion(scope, member, op, revision - 1, master, identity, "journal")
+            return JournalRead(apply = {
+                LauncherJournalCollision(context, slot).project(store, marker.getString("id"), op, revision)
+                store.receiveDeletion(slot, revision, marker)
+            })
+        }
+        val result = c.openJournalRevision(scope, member, op, revision - 1, master, identity,
+            readPayload = readText, readPhoto = readPhoto)
+        return JournalRead(apply = {
+            LauncherJournalCollision(context, slot).project(store, result.document.getString("id"), op, revision)
+            store.receivePut(slot, revision, result.document, result.photo) {
+                result.photo?.let { bytes ->
+                    val name = UUID.randomUUID().toString() + ".jpg"
+                    JournalMedia(context).write(name, bytes, store.dao.initialize().moduleLocked)
+                    name
+                }
+            }
+        }, release = { result.photo?.fill(0) })
+    }
+
+    /** Apply whole operations in receipt order. The view may unlock with no network. */
+    private suspend fun applyReceivedJournals(scope: EnrollmentScope, store: JournalStore) = noteSyncMutex.withLock {
+        val slot = slot(scope)
+        val rows = store.db.rawDao()
+        if (!rows.hasDeliveries(slot)) return@withLock
+        val owner = account.localOwner() ?: return@withLock
+        if (owner.first != scope.owner || !account.canApplySavedDelivery(owner)) return@withLock
+        val grant = file(scope).read() ?: return@withLock
+        val device = grant.getString("id")
+        val loss = c.hex(c.tuple(slot, device))
+        val job = kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]!!
+        suspend fun guard() {
+            job.ensureActive()
+            val current = file(scope).read()
+            check(current?.optBoolean("active") == true && current.getString("id") == device &&
+                creationScope() == slot && !UnassignedLoss.recorded(context, loss) && account.canApplySavedDelivery(owner))
+            if (JournalProtection.requiresAuthentication(context)) JournalProtection.requireAuthorization()
+        }
+        guard()
+        val identity = c.decode(grant.getString("identity"), 32)
+        val master = c.storedMasters(grant)
+        try {
+            while (store.db.withTransaction {
+                var next = rows.firstDelivery(slot) ?: return@withTransaction false
+                val op = next.operation
+                do {
+                    guard()
+                    val text = rows.deliveryBytes(next.sequence, "text")
+                    val photo = rows.deliveryBytes(next.sequence, "photo")
+                    openJournalRead(scope, slot, store, JSONObject(next.member), op, master, identity,
+                        { requireNotNull(text) }, { requireNotNull(photo) }).use { it.apply() }
+                    check(rows.finishDelivery(slot, next.sequence) == 1)
+                    next = rows.firstDelivery(slot) ?: break
+                } while (next.operation == op)
+                guard()
+                true
+            }) { /* Continue with the next complete operation. */ }
+        } finally { identity.fill(0); master.fill(0) }
+    }
+
     private suspend fun pullJournals(scope: EnrollmentScope, store: JournalStore) = noteSyncMutex.withLock {
         val owner = requireNotNull(account.localOwner())
         val slot = slot(scope)
@@ -920,7 +1249,6 @@ internal class LauncherEnrollment(
         val device = grant.getString("id")
         val loss = c.hex(c.tuple(slot, device))
         prepareJournalAccess(owner, grant, loss)
-        val protectedAtStart = JournalProtection.requiresAuthentication(context)
         val job = kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]!!
         fun guard() {
             job.ensureActive()
@@ -928,59 +1256,408 @@ internal class LauncherEnrollment(
             val active = file(scope).read()
             check(active?.optBoolean("active") == true && active.getString("id") == device)
             account.applyForVerifiedSession(owner) {}
-            if (protectedAtStart || JournalProtection.enabled(context)) JournalProtection.requireAuthorization()
         }
         val seed = c.decode(grant.getString("seed"), 32)
         val identity = c.decode(grant.getString("identity"), 32)
-        val master = c.decode(grant.getString("master"), 32)
+        val master = c.storedMasters(grant)
         try {
             val photos = payloadTransfers(scope, device, seed, ::guard, "journal-photo")
             val texts = payloadTransfers(scope, device, seed, ::guard, "journal-payload")
+            val rows = store.db.rawDao()
             fun prepare(member: JSONObject, op: String): JournalRead {
                 guard()
-                val revision = member.getLong("revision")
-                check(revision > 0 && member.getString("kind") == "journal")
-                if (member.getString("action") == "delete") {
-                    val marker = c.openTaskDeletion(scope, member, op, revision - 1, master, identity, "journal")
-                    return JournalRead(apply = { store.receiveDeletion(slot, revision, marker) })
-                }
-                val result = c.openJournalRevision(scope, member, op, revision - 1, master, identity,
-                    readPayload = texts::read, readPhoto = { d -> photos.read(JSONObject()
-                        .put("payloadObject", d.getString("objectId")).put("ciphertextSize", d.getInt("size").toString())
-                        .put("ciphertextSha256", d.getString("sha256"))) })
+                var text: ByteArray? = null
+                var photo: ByteArray? = null
+                val verified = openJournalRead(scope, slot, store, member, op, master, identity,
+                    { box -> texts.read(box).also { text = it } },
+                    { d -> photos.read(JSONObject().put("payloadObject", d.getString("objectId"))
+                        .put("ciphertextSize", d.getInt("size").toString()).put("ciphertextSha256", d.getString("sha256"))).also { photo = it } })
                 return JournalRead(apply = {
                     guard()
-                    store.receivePut(slot, revision, result.document, result.photo) {
-                        result.photo?.let { bytes ->
-                            val name = UUID.randomUUID().toString() + ".jpg"
-                            JournalMedia(context).write(name, bytes, store.dao.initialize().moduleLocked)
-                            name
-                        }
-                    }
-                }, release = { result.photo?.fill(0) })
+                    if (rows.storageState()?.moduleLocked == true || rows.hasDeliveries(slot))
+                        rows.queueDelivery(slot, member, op, text, photo)
+                    else verified.apply()
+                }, release = verified::close)
             }
             LauncherJournalReader(store, slot, scope.generation, ::guard, { path, body ->
                 guard()
                 signed(scope, path, body.put("version", 1).put("generation", scope.generation)
                     .put("journalSchemaVersion", 3), device, seed, null).also { guard() }
             }, ::prepare).pull()
-        } finally {
-            seed.fill(0); identity.fill(0); master.fill(0)
+        } finally { seed.fill(0); identity.fill(0); master.fill(0) }
+    }
+
+    private suspend fun finishJournalPull(scope: EnrollmentScope, store: JournalStore) {
+        pullJournals(scope, store)
+        applyReceivedJournals(scope, store)
+        val owner = requireNotNull(account.localOwner())
+        val slot = slot(scope)
+        noteSyncMutex.withLock {
+            store.stageUnassigned(slot) {
+                check(creationScope() == slot && owner.first == scope.owner)
+                account.applyForVerifiedSession(owner) {}
+                if (JournalProtection.enabled(context)) JournalProtection.requireAuthorization()
+            }
         }
     }
 
-    internal suspend fun syncJournals(store: com.jeerovan.comfer.journals.JournalStore) = withContext(Dispatchers.IO) {
+    /** Stage a confirmed inline creation while the device permits viewing it. No network request
+     * or billing refresh is needed to prepare ciphertext for the enrolled account. */
+    internal suspend fun prepareProtectedNotes(notes: NotesStore, noteId: String? = null) = withContext(Dispatchers.IO) {
         val owner = account.localOwner() ?: return@withContext
+        if (!account.canApplySavedDelivery(owner)) return@withContext
+        val scope = activeEnrollmentScope(owner) ?: return@withContext
+        val slot = slot(scope)
+        val unlocked=NotesSession.unlocked()
+        val prepared=if(unlocked) noteId?.let(::listOf) ?: notes.dao.preparedProtectedNotes(slot) else emptyList()
+        val ids=if(unlocked && noteId==null) notes.dao.protectedNotesWithoutPacket(slot) + prepared else prepared
+        val unassigned=if(noteId==null && NotesSession.unlocked()) notes.dao.unassignedProtectedNotes() else emptyList()
+        val discoveries=if(noteId==null) notes.dao.discoveryIds(slot) else emptyList()
+        if (ids.isEmpty() && discoveries.isEmpty() && unassigned.isEmpty()) return@withContext
+        val grant = file(scope).read()?.takeIf { it.optBoolean("active") } ?: return@withContext
+        val loss = c.hex(c.tuple(slot,grant.getString("id")))
+        val master = c.storedMasters(grant)
+        val assets=LauncherNotePhotos(context,slot,scope,master) {
+            check(creationScope()==slot && !UnassignedLoss.recorded(context,loss) && account.canApplySavedDelivery(owner))
+        }
+        try {
+            val identity = c.decode(grant.getString("identity"),32)
+            try {
+                val moved=mutableListOf<String>()
+                if(NotesSession.unlocked()) {
+                    for(id in prepared) {
+                        synchronized(InstallationLossWatch) {
+                            check(creationScope()==slot && !UnassignedLoss.recorded(context,loss))
+                            account.applyForSavedDelivery(owner) {
+                                kotlinx.coroutines.runBlocking { notes.materializeProtectedCopy(slot,id) }?.let(moved::add)
+                            }
+                        }
+                    }
+                }
+                if(unassigned.isNotEmpty()) {
+                    // An older publisher may have recorded ownership in a file before creating its Room head.
+                    val publishedIds=context.noBackupFilesDir.listFiles().orEmpty().mapNotNull { entry ->
+                        val fileSlot=entry.name.substringBefore(".note.")
+                        if(!fileSlot.startsWith("comfer.enrollment.v1.") || fileSlot==entry.name ||
+                            !canonicalNoteId(entry.name.substringAfter(".note."))) return@mapNotNull null
+                        requireNotNull(BillingSessionFile(context,entry.name,fileSlot).read()).getString("sourceId")
+                    }.toSet()
+                    for(id in unassigned) {
+                        if(id in publishedIds) continue
+                        synchronized(InstallationLossWatch) {
+                            check(creationScope()==slot && !UnassignedLoss.recorded(context,loss))
+                            account.applyForSavedDelivery(owner) {
+                                kotlinx.coroutines.runBlocking { notes.adoptProtectedNote(slot,id) }
+                            }
+                        }
+                    }
+                }
+                for(wire in discoveries) {
+                    val row=notes.dao.discovery(slot,wire) ?: continue
+                    val member=JSONObject(row.member)
+                    synchronized(InstallationLossWatch) {
+                        check(creationScope()==slot && !UnassignedLoss.recorded(context,loss))
+                        account.applyForSavedDelivery(owner) {
+                            if(member.getString("action")=="delete") {
+                                kotlinx.coroutines.runBlocking { notes.dao.clearDiscovery(slot,wire,row.revision) }
+                            } else {
+                                applyProtectedDiscovery(notes,row,scope,master,identity) { descriptor,bytes ->
+                                    decodeNotePhoto(scope,descriptor,bytes,master,assets::received)
+                                }
+                            }
+                        }
+                    }
+                }
+                // A collision can move a local creation to a new ID inside applyDiscovery.
+                val candidates=if(discoveries.isNotEmpty() && NotesSession.unlocked())
+                    (ids + notes.dao.protectedNotesWithoutPacket(slot)).distinct() else ids + unassigned
+                for (id in (candidates + moved).distinct()) {
+                    if (creationScope() != slot || !account.canApplySavedDelivery(owner) ||
+                        UnassignedLoss.recorded(context,loss)) return@withContext
+                    val received=notes.dao.delivery(slot,id)
+                    if(received!=null) {
+                        val member=JSONObject(received.member)
+                        if(member.optString("action")=="delete") {
+                            check(member.getString("id")==c.noteIdentity(identity,id))
+                            val marker=LauncherNoteSnapshot(scope,master,identity) { _,_ -> error("Local replay") }
+                                .openDeletion(member,received.operation)
+                            synchronized(InstallationLossWatch) {
+                                check(creationScope()==slot && !UnassignedLoss.recorded(context,loss))
+                                account.applyForSavedDelivery(owner) {
+                                    NotesSession.requireUnlocked()
+                                    kotlinx.coroutines.runBlocking { notes.applyProtectedPurge(received,marker) }
+                                }
+                            }
+                            continue
+                        }
+                        if(member.optString("action")=="put" && isInlineProtectedText(member)) {
+                            val wire=c.noteIdentity(identity,id)
+                            check(member.getString("id")==wire)
+                            synchronized(InstallationLossWatch) {
+                                check(creationScope()==slot && !UnassignedLoss.recorded(context,loss))
+                                account.applyForSavedDelivery(owner) {
+                                    NotesSession.requireUnlocked()
+                                    val peer=c.openAuthoredNote(scope,wire,received.operation,received.revision-1,member.getJSONObject("envelope"),master,identity)
+                                    kotlinx.coroutines.runBlocking { notes.applyNoteDelivery(received,peer.note,peer.edit) }
+                                }
+                            }
+                        }
+                    }
+                    if(notes.dao.discovery(slot,c.noteIdentity(identity,id))!=null && notes.dao.syncHead(slot,id)?.cloudRevision==0L)
+                        continue
+                    val staged=notes.protectedPhotosToStage(slot,id).associate { image ->
+                        NotesSession.requireUnlocked()
+                        image.id to (image.jpeg to assets.stage(image))
+                    }
+                    ProtectedNoteOutbox(context,slot).change(notes,id) { stage ->
+                        notes.freezeProtectedPublication(slot,id,withPhotos=staged.isNotEmpty()) { note,edit,base ->
+                            protectedPublication(scope,note,edit,base,master,identity,staged,stage)
+                        }
+                    }
+                }
+            } finally { identity.fill(0) }
+        } finally { master.fill(0) }
+    }
+
+    /** Stage without applying, for diagnostics and transport tests. */
+    internal suspend fun stageLauncherLayout(): LauncherLayoutExchange.Staged =
+        requireNotNull(exchangeLauncherLayout(automatic = false))
+
+    internal suspend fun syncActivatedPlacement() {
+        StartupCoordinator.awaitReady()
+        if (account.localOwner() == null) return
+        if (BuildConfig.COMFER_LAYOUT_SYNC) {
+            // The first network callback may beat the package scan. Home wakes
+            // the collector again after durable inventory and default lists.
+            if (AppInfoManager.getAppPackageNames(context, AppInfoManager.ALL_APPS_LIST_NAME).isNullOrEmpty()) return
+        } else if (com.jeerovan.comfer.data.ComferDatabase.get(context).placementDao().current() == null) return
+        exchangeLauncherLayout(automatic = true)
+    }
+
+    private suspend fun exchangeLauncherLayout(automatic: Boolean): LauncherLayoutExchange.Staged? = withContext(Dispatchers.IO) {
+        StartupCoordinator.awaitReady()
+        layoutMutex.withLock {
+            val owner = requireNotNull(account.localOwner())
+            val scope = requireNotNull(activeEnrollmentScope(owner))
+            val slot = slot(scope)
+            val local = requireNotNull(file(scope).read())
+            check(local.getBoolean("active"))
+            val id = local.getString("id")
+            val name = "$slot.layout.$id"
+            val saved = com.jeerovan.comfer.data.ComferDatabase.get(context).placementDao().current()
+            val retired = saved?.takeIf { it.scope != name }
+            if (retired != null && !UnassignedLoss.retiredPlacement(context, retired.scope)) return@withLock null
+            // A reset preserves the local arrangement, never its old cursor or pending packet.
+            val placement = saved?.takeIf { it.scope == name }
+            if (automatic && placement == null && !BuildConfig.COMFER_LAYOUT_SYNC) return@withLock null
+            val activatedOnly = automatic && placement != null
+            fun verified(action: () -> Unit = {}) = account.applyForVerifiedSession(owner) {
+                check(!WorkspaceRemoval.locked && creationScope() == slot)
+                check(file(scope).read()?.getString("id") == id)
+                check(LauncherHomes.belongsTo(context, account, owner.first))
+                action()
+            }
+            account.ensureVerifiedSession(owner)
+            verified()
+            val disk = BillingSessionFile(context, name, slot)
+            val guarded = object : BillingRecordStore by disk {
+                override fun write(value: JSONObject) = verified { disk.write(value) }
+            }
+            val seed = c.decode(local.getString("seed"), 32)
+            try {
+                val master = c.storedMasters(local)
+                try {
+                    val images = payloadTransfers(scope, id, seed, { verified() }, "launcher-wallpaper")
+                    val exchange = LauncherLayoutExchange(scope, master, guarded,
+                        upload = { images.upload(it.descriptor()) },
+                        release = { images.acknowledged(it.descriptor(), false) },
+                    ) { request ->
+                        verified()
+                        try {
+                            signed(scope, "sync/layout", request, id, seed, null)
+                        } catch (failure: BillingResponse) {
+                            if (failure.status != 403 || failure.reason != "layout_access_denied") throw failure
+                            // Existing enrollments keep their root, device ID and keys. Only an
+                            // owner signature can add layout access, never an editable profile.
+                            verified()
+                            val ownership = c.decode(local.getString("ownerSigningSeed"), 32)
+                            try {
+                                val device = JSONObject().put("id", id).put("publicKey", c.publicKey(seed))
+                                    .put("profile", deviceProfile()).put("launcherLayout", true)
+                                val grant = JSONObject().put("version", 1).put("generation", scope.generation)
+                                    .put("device", device)
+                                val reply = signed(scope, "enrollment/devices", grant, id, seed, ownership)
+                                check(reply.getInt("version") == 1 && reply.getString("deviceId") == id &&
+                                    reply.getString("accountId") == scope.account && reply.getString("generation") == scope.generation)
+                            } finally { ownership.fill(0) }
+                            verified()
+                            signed(scope, "sync/layout", request, id, seed, null)
+                        }
+                    }
+                    if (BuildConfig.COMFER_LAYOUT_SYNC && automatic && placement != null) {
+                        val change = exchange.reconcile(placement.revision, placement.edit) { base ->
+                            verified()
+                            kotlinx.coroutines.runBlocking {
+                                WallpaperWorkCoordinator.runExclusive {
+                                    com.jeerovan.comfer.notifications.NotificationPreferences.withBackupAccess(context) {
+                                        val room = com.jeerovan.comfer.data.ComferRepository.snapshot(context)
+                                        val prefs = LauncherLayoutActivation.localPreferences(context)
+                                        val locale = prefs[LauncherLayoutActivation.LOCAL_LOCALE] ?: base.locale
+                                        val edit = LauncherWallpaper.selection(context)
+                                        val selected = if (edit == null) base.wallpaper else LauncherWallpaper.capture(
+                                            context, scope, LauncherWallpaper.selectedPreferences(context), images)
+                                        val authored = LauncherLayout.capture(room, prefs, locale, id).copy(
+                                            apps = placement.placement(),
+                                            notifications = export().copy(paused = base.notifications.paused),
+                                            wallpaper = selected,
+                                        )
+                                        LauncherLayoutExchange.Local(authored, edit)
+                                    }
+                                }
+                            }
+                        } ?: return@withLock null
+                        val incoming = change.result.home.wallpaper
+                        val image = if (incoming != change.local.home.wallpaper) incoming?.readVerified(scope, images) else null
+                        try {
+                            verified()
+                            LauncherLayoutActivation.applyChange(context, name, id, placement.revision, change, image) { verified() }
+                        } finally { image?.fill(0) }
+                        return@withLock change.result
+                    }
+                    val result = if (placement?.edit != null) {
+                        exchange.publishPlacement(placement.edit, placement.placement())
+                    } else if (activatedOnly) {
+                        exchange.refreshPlacement(requireNotNull(placement).revision) ?: return@withLock null
+                    } else exchange.join {
+                        verified()
+                        kotlinx.coroutines.runBlocking {
+                            com.jeerovan.comfer.notifications.NotificationPreferences.withBackupAccess(context) {
+                                val room = com.jeerovan.comfer.data.ComferRepository.snapshot(context)
+                                val prefs = PreferenceManager.snapshotForBackup()
+                                check(room.settings.isEmpty())
+                                val locale = androidx.appcompat.app.AppCompatDelegate.getApplicationLocales().toLanguageTags()
+                                val captured = LauncherLayout.capture(room, prefs, locale, id)
+                                val home = captured.copy(notifications = export(),
+                                    apps = retired?.placement() ?: captured.apps)
+                                val wallpaper = LauncherWallpaper.capture(context, scope, prefs, images)
+                                check(PreferenceManager.snapshotForBackup()[PreferenceManager.PREF_BACKGROUND_IMAGE] ==
+                                    prefs[PreferenceManager.PREF_BACKGROUND_IMAGE])
+                                home.copy(wallpaper = wallpaper)
+                            }
+                        }
+                    }
+                    verified()
+                    if (placement != null && (activatedOnly || placement.edit != null)) {
+                        LauncherPlacementStore.acknowledge(context, placement, result)
+                    } else if (result.seeded) {
+                        LauncherPlacementStore.acceptSeed(context, name, result, retired?.scope)
+                    } else {
+                        val image = result.home.wallpaper?.readVerified(scope, images)
+                        try {
+                            verified()
+                            if (automatic) LauncherLayoutActivation.install(context, name, result, image, retired?.scope) { verified() }
+                        } finally { image?.fill(0) }
+                    }
+                    result
+                } finally { master.fill(0) }
+            } finally { seed.fill(0) }
+        }
+    }
+
+    private fun activeEnrollmentScope(owner: Pair<String, Long>): EnrollmentScope? {
         val scopes = mutableMapOf<String, EnrollmentScope>()
-        val active = InstallationLossWatch.activeNoteScope(context, account.origin) { id, generation ->
-            val scope = EnrollmentScope(owner.first, id, generation, null)
-            slot(scope).also { scopes[it] = scope }
-        } ?: return@withContext
+        val slot = InstallationLossWatch.activeNoteScope(context, account.origin) { accountId, generation ->
+            val candidate = EnrollmentScope(owner.first, accountId, generation, null)
+            slot(candidate).also { scopes[it] = candidate }
+        } ?: return null
+        return scopes.getValue(slot)
+    }
+
+    /** Convert protected historical entries under the normal viewing unlock. This path
+     * only writes local encrypted packets; a failed network call cannot precede conversion. */
+    private suspend fun prepareLegacyJournals(store: JournalStore, scope: EnrollmentScope, owner: Pair<String, Long>) {
+        val slot = slot(scope)
+        fun guard() {
+            JournalProtection.requireAuthorization()
+            check(creationScope() == slot && account.canApplySavedDelivery(owner))
+        }
+        if (!account.canApplySavedDelivery(owner)) return
+        noteSyncMutex.withLock { store.stageUnassigned(slot, ::guard) }
+        val rows = store.db.rawDao()
+        suspend fun prepareTracked(id: String, base: Long) {
+            guard()
+            if (!rows.hasPreparedUpload(slot, id))
+                publishJournalCreation(scope, id, base, recovering = base > 0, mode = JournalPublishMode.PREPARE_OFFLINE)
+        }
+        for (id in rows.unpublishedCreations(slot)) prepareTracked(id, 0)
+        for (link in rows.changedLinked(slot)) prepareTracked(link.entryId, link.cloudRevision)
+        for (capture in rows.capturedMerges(slot)) {
+            guard()
+            publishJournalCreation(scope, capture.copyId, recovering = true, capture = capture,
+                mode = JournalPublishMode.PREPARE_OFFLINE)
+        }
+    }
+
+    internal suspend fun prepareConfirmedJournal(db: JournalDatabase, revision: JournalCloudRevision) {
+        val owner = account.localOwner() ?: return
+        val scope = activeEnrollmentScope(owner) ?: return
+        val slot = slot(scope)
+        val id = revision.entry.id
+        val rows = db.rawDao()
+        val link = rows.links(id).singleOrNull { it.scope == slot }
+        if (link == null && rows.creationOwner(id) != slot) return
+        if (rows.mergeCapture(slot, id) != null) return
+        val grant = requireNotNull(file(scope).read())
+        val master = c.storedMasters(grant)
+        val identity = c.decode(grant.getString("identity"), 32)
+        try {
+            PreparedJournal.save(db, slot, scope, revision, link?.cloudRevision ?: 0L, master, identity)
+            check(account.localOwner() == owner && creationScope() == slot)
+        } finally { master.fill(0); identity.fill(0) }
+    }
+
+    internal suspend fun syncJournals(store: JournalStore, background: Boolean = false) = withContext(Dispatchers.IO) {
+        val owner = account.localOwner() ?: return@withContext
+        val scope = activeEnrollmentScope(owner) ?: return@withContext
+        val active = slot(scope)
         val pending = store.db.rawDao().unpublishedCreations(active)
         if (pending.isEmpty() && !BuildConfig.COMFER_JOURNAL_READER) return@withContext
-        if (com.jeerovan.comfer.journals.JournalProtection.requiresAuthentication(context) &&
-            !com.jeerovan.comfer.journals.JournalProtection.authorized()) return@withContext
-        val scope = scopes.getValue(active)
+        // A background run must never borrow an editor's viewing grant.
+        // Unprotected stores still need a normal pull to advertise the reader
+        // and capture entries created before enrollment.
+        if (JournalProtection.requiresAuthentication(context) && (background || !JournalProtection.authorized())) {
+            // Only immutable encrypted packets and confirmed purge markers are readable here.
+            suspend fun replay(id: String, base: Long, capture: JournalMergeCapture? = null) {
+                try {
+                    publishJournalCreation(scope, id, base, recovering = capture != null || base > 0, capture = capture,
+                        mode = JournalPublishMode.REPLAY_ENCRYPTED)
+                } catch (response: BillingResponse) {
+                    // A collision needs reconciliation. Other frozen records can still advance.
+                    if (response.status != 409 || response.reason !in setOf("stale_revision",
+                            "journal_waiting_for_devices", "journal_payload_waiting_for_devices")) throw response
+                }
+            }
+            for (id in pending) replay(id, 0)
+            if (BuildConfig.COMFER_JOURNAL_READER) {
+                for (capture in store.db.rawDao().capturedMerges(active)) replay(capture.copyId, 0, capture)
+                for (link in store.db.rawDao().changedLinked(active)) {
+                    replay(link.entryId, link.cloudRevision)
+                    // A lost receipt can advance an earlier frozen edit. Publish the
+                    // still-pending confirmed copy against that acknowledged base.
+                    val head = store.db.rawDao().links(link.entryId).singleOrNull { it.scope == active }
+                    if (head != null && head.cloudRevision > link.cloudRevision &&
+                        store.db.rawDao().localChange(link.entryId)?.revision != head.localRevision)
+                        replay(link.entryId, head.cloudRevision)
+                }
+                for (id in store.db.rawDao().queuedPurges(active)) publishJournalPurge(scope, id)
+                if (JournalProtection.requiresAuthentication(context)) pullJournals(scope, store)
+            }
+            return@withContext
+        }
+        if (BuildConfig.COMFER_JOURNAL_READER) {
+            applyReceivedJournals(scope, store)
+            if (JournalProtection.requiresAuthentication(context)) prepareLegacyJournals(store, scope, owner)
+        }
         for (id in pending) {
             try {
                 publishJournalCreation(scope, id)
@@ -994,11 +1671,17 @@ internal class LauncherEnrollment(
         if (BuildConfig.COMFER_JOURNAL_READER) {
             suspend fun publishCaptured() {
                 for (capture in store.db.rawDao().capturedMerges(active)) {
-                    publishJournalCreation(scope, capture.copyId, recovering = true, capture = capture)
+                    try {
+                        publishJournalCreation(scope, capture.copyId, recovering = true, capture = capture)
+                    } catch (conflict: BillingResponse) {
+                        if (capture.originalId != capture.copyId || conflict.status != 409 ||
+                            conflict.reason != "stale_revision") throw conflict
+                        // Pull the independent head and let first merge preserve both entries.
+                    }
                 }
             }
             publishCaptured()
-            pullJournals(scope, store)
+            finishJournalPull(scope, store)
             publishCaptured()
             for (link in store.db.rawDao().changedLinked(active)) {
                 try {
@@ -1006,7 +1689,7 @@ internal class LauncherEnrollment(
                 } catch (conflict: BillingResponse) {
                     if (conflict.status != 409 || conflict.reason != "stale_revision") throw conflict
                     // The next pull reconciles the new head using the authored edit time.
-                    pullJournals(scope, store)
+                    finishJournalPull(scope, store)
                     val retry = store.db.rawDao().changedLinked(active).firstOrNull { it.entryId == link.entryId }
                     if (retry != null) publishJournalCreation(scope, retry.entryId, retry.cloudRevision, recovering = true)
                 }
@@ -1018,49 +1701,67 @@ internal class LauncherEnrollment(
     /** Send a local creation selected by the caller after merge. The creation packet
      * stays immutable across uncertain responses and later local edits. */
     internal suspend fun publishJournalCreation(scope: EnrollmentScope, id: String, base:Long=0, recovering:Boolean=false,
-        capture: JournalMergeCapture? = null): Boolean = withContext(Dispatchers.IO) {
+        capture: JournalMergeCapture? = null, mode: JournalPublishMode = JournalPublishMode.SYNC): Boolean = withContext(Dispatchers.IO) {
         require(canonicalNoteId(id))
         val owner = requireNotNull(account.localOwner())
         check(owner.first == scope.owner)
         val slot = slot(scope)
         noteSyncMutex.withLock {
             val store = com.jeerovan.comfer.journals.JournalStore(com.jeerovan.comfer.journals.JournalDatabase.get(context))
-            val current = if (capture == null) store.cloudRevision(id) ?: return@withLock false else {
+            val prefix=if(base==0L) "$slot.note.journal-create.$id" else "$slot.note.journal-update.$id.$base"
+            val pending=BillingSessionFile(context,prefix,slot)
+            val saved = pending.read()
+            val prepared = if (saved == null && capture == null) PreparedJournal.read(store.db, slot, id) else null
+            if (mode == JournalPublishMode.PREPARE_OFFLINE && saved != null) return@withLock true
+            if (mode == JournalPublishMode.REPLAY_ENCRYPTED) {
+                if ((saved == null && prepared == null) || (saved != null && saved.optLong("localRevision", -1L) < 0))
+                    return@withLock false
+                val linked = store.db.rawDao().links(id).singleOrNull { it.scope == slot }
+                if ((linked?.cloudRevision ?: 0L) != base) return@withLock false
+            }
+            suspend fun localRevision(): com.jeerovan.comfer.journals.JournalCloudRevision? {
+                if (JournalProtection.requiresAuthentication(context)) JournalProtection.requireAuthorization()
+                return if (capture == null) store.cloudRevision(id) else store.frozenMerge(capture)
+            }
+            if (capture != null) {
                 require(capture.scope == slot && capture.copyId == id && base == 0L)
                 if (capture !in store.db.rawDao().capturedMerges(slot)) return@withLock true
-                store.frozenMerge(capture)
             }
             val grant = requireNotNull(file(scope).read())
             val device = grant.getString("id")
             val loss = c.hex(c.tuple(slot,device))
-            prepareJournalAccess(owner,grant,loss)
+            if (mode != JournalPublishMode.PREPARE_OFFLINE) prepareJournalAccess(owner,grant,loss)
             val job = coroutineContext[kotlinx.coroutines.Job]!!
             fun guard() {
                 job.ensureActive()
                 synchronized(InstallationLossWatch) {
                     val active=file(scope).read()
                     check(active?.optBoolean("active")==true && active.getString("id")==device && !UnassignedLoss.recorded(context,loss))
-                    account.applyForVerifiedSession(owner) {}
-                    kotlinx.coroutines.runBlocking {
-                        if (com.jeerovan.comfer.journals.JournalProtection.requiresAuthentication(context))
-                            com.jeerovan.comfer.journals.JournalProtection.requireAuthorization()
-                    }
+                    if (mode == JournalPublishMode.PREPARE_OFFLINE) {
+                        check(account.canApplySavedDelivery(owner))
+                        JournalProtection.requireAuthorization()
+                    } else account.applyForVerifiedSession(owner) {}
+                    check(creationScope() == slot)
                 }
             }
             guard()
             val seed=c.decode(grant.getString("seed"),32)
             val identity=c.decode(grant.getString("identity"),32)
-            val master=c.decode(grant.getString("master"),32)
+            val master=c.storedMasters(grant)
             try {
                 val photos=payloadTransfers(scope,device,seed,::guard,"journal-photo")
                 val texts=payloadTransfers(scope,device,seed,::guard,"journal-payload")
-                val prefix=if(base==0L) "$slot.note.journal-create.$id" else "$slot.note.journal-update.$id.$base"
-                val pending=BillingSessionFile(context,prefix,slot)
                 fun request(path:String, body:JSONObject):JSONObject {
                     guard()
                     return signed(scope,path,body.put("generation",scope.generation).put("version",1),device,seed,null).also { guard() }
                 }
-                val frozen=pending.read() ?: run {
+                val frozen=saved ?: prepared?.let {
+                    synchronized(InstallationLossWatch) {
+                        guard()
+                        it.stage(scope, id, base, master, identity, texts, photos).also(pending::write)
+                    }
+                } ?: run {
+                    val current = localRevision() ?: return@withLock false
                     // Keep the original Archive deadline. Frozen operations still replay after it.
                     val archivedAt = current.entry.deletedAt
                     if (capture == null && base == 0L && archivedAt != null &&
@@ -1085,12 +1786,12 @@ internal class LauncherEnrollment(
                     synchronized(InstallationLossWatch) { guard(); pending.write(record) }
                     record
                 }
+                if (mode == JournalPublishMode.PREPARE_OFFLINE) return@withLock true
                 val op = frozen.getString("operation")
                 val mutation = frozen.optString("mutation", op)
                 val baseline = when {
                     frozen.has("localRevision") -> frozen.getLong("localRevision")
-                    current.localChange?.mutationId == mutation -> current.entry.revision
-                    else -> -1L
+                    else -> localRevision()?.takeIf { it.localChange?.mutationId == mutation }?.entry?.revision ?: -1L
                 }
                 suspend fun verifyCapture() {
                     if (capture == null) return
@@ -1121,14 +1822,29 @@ internal class LauncherEnrollment(
                     } finally { opened.photo?.fill(0) }
                 }
                 if (frozen.optBoolean("acknowledged")) {
-                    verifyCapture()
+                    if (capture != null) {
+                        // The server receipt is durable. Comparing and releasing the protected
+                        // safety copy can wait until a human next opens the view.
+                        if (mode == JournalPublishMode.REPLAY_ENCRYPTED) return@withLock true
+                        verifyCapture()
+                        frozen.optJSONObject("member")?.getJSONObject("envelope")?.let { envelope ->
+                            synchronized(InstallationLossWatch) {
+                                guard()
+                                texts.acknowledged(envelope, false)
+                                frozen.optJSONObject("photo")?.let { photos.acknowledged(it, false) }
+                                pending.write(JSONObject().put("operation",op).put("mutation",mutation)
+                                    .put("localRevision",baseline).put("acknowledged",true))
+                            }
+                        }
+                    }
                     guard()
                     val link = store.db.rawDao().links(id).singleOrNull { it.scope == slot }
                     if (link != null && (link.cloudRevision != base + 1 || link.localRevision >= 0)) return@withLock true
                     var acknowledgedRevision = baseline
                     // An early beta receipt omitted the local revision. A legacy Journal has
                     // no mutation of its own, so compare the exact authenticated original.
-                    if (baseline < 0 && current.localChange == null) {
+                    val current = if (baseline < 0) localRevision() else null
+                    if (current != null && current.localChange == null) {
                         val wire = c.taskIdentity(identity, "journal", id)
                         val result = request("sync/state", JSONObject().put("journalSchemaVersion", 3)
                             .put("identities", JSONArray().put(JSONObject().put("kind","journal").put("id",wire))))
@@ -1166,19 +1882,37 @@ internal class LauncherEnrollment(
                 }
                 val member=frozen.getJSONObject("member")
                 val envelope=member.getJSONObject("envelope")
+                if (base == 0L && frozen.has("collisionCopy")) {
+                    return@withLock LauncherJournalCollision(context, slot).publish(id, frozen, scope, master,
+                        identity, texts, photos, ::guard, ::request)
+                }
                 frozen.optJSONObject("photo")?.let(photos::upload)
                 if(envelope.has("payloadObject")) texts.upload(envelope)
-                val reply=request("sync/operations",JSONObject().put("journalSchemaVersion",2)
-                    .put("operationId",op).put("members",JSONArray().put(member)))
+                val reply = try {
+                    request("sync/operations", JSONObject().put("journalSchemaVersion", 2)
+                        .put("operationId", op).put("members", JSONArray().put(member)))
+                } catch (conflict: BillingResponse) {
+                    if (mode != JournalPublishMode.REPLAY_ENCRYPTED || base != 0L || conflict.status != 409 ||
+                        conflict.reason != "stale_revision" || store.db.rawDao().links(id).isNotEmpty() ||
+                        store.db.rawDao().creationOwner(id) != slot) throw conflict
+                    return@withLock LauncherJournalCollision(context, slot).publish(id, frozen, scope, master,
+                        identity, texts, photos, ::guard, ::request)
+                }
                 val heads=reply.getJSONArray("members")
                 check(reply.getString("operationId")==op && heads.length()==1 &&
                     heads.getJSONObject(0).getString("id")==member.getString("id") && heads.getJSONObject(0).getString("revision")==(base+1).toString())
                 synchronized(InstallationLossWatch) {
                     guard()
-                    kotlinx.coroutines.runBlocking { store.db.rawDao().link(com.jeerovan.comfer.journals.JournalSyncLink(slot,id,base+1,
-                        baseline)) }
+                    kotlinx.coroutines.runBlocking {
+                        store.db.withTransaction {
+                            store.db.rawDao().link(JournalSyncLink(slot,id,base+1,baseline))
+                            store.db.rawDao().clearUploadParts(slot,id,mutation)
+                        }
+                    }
                     if (capture == null) pending.write(JSONObject().put("operation",op).put("mutation",mutation).put("localRevision",baseline).put("acknowledged",true))
+                    else pending.write(frozen.put("acknowledged",true))
                 }
+                if (capture != null && mode == JournalPublishMode.REPLAY_ENCRYPTED) return@withLock true
                 verifyCapture()
                 synchronized(InstallationLossWatch) {
                     guard()
@@ -1210,14 +1944,11 @@ internal class LauncherEnrollment(
                 val active=file(scope).read()
                 check(active?.optBoolean("active")==true && active.getString("id")==device && !UnassignedLoss.recorded(context,loss))
                 account.applyForVerifiedSession(owner) {}
-                kotlinx.coroutines.runBlocking {
-                    if(com.jeerovan.comfer.journals.JournalProtection.requiresAuthentication(context))
-                        com.jeerovan.comfer.journals.JournalProtection.requireAuthorization()
-                }
+                check(creationScope() == slot)
             }
             val seed=c.decode(grant.getString("seed"),32)
             val identity=c.decode(grant.getString("identity"),32)
-            val master=c.decode(grant.getString("master"),32)
+            val master=c.storedMasters(grant)
             try {
                 val pending=BillingSessionFile(context,"$slot.note.journal-purge.$id",slot)
                 val packet=synchronized(InstallationLossWatch){
@@ -1280,7 +2011,7 @@ internal class LauncherEnrollment(
             }
             val seed=c.decode(grant.getString("seed"),32)
             val identity=c.decode(grant.getString("identity"),32)
-            val master=c.decode(grant.getString("master"),32)
+            val master=c.storedMasters(grant)
             try {
                 fun head(logical:String):JSONObject {
                     guard()
@@ -1384,15 +2115,24 @@ internal class LauncherEnrollment(
     private data class PublishedSource(val wire:String, val operation:String, val note:com.jeerovan.comfer.notes.Note)
 
     private fun deviceHeaders(s:EnrollmentScope, device:String, seed:ByteArray, token:String, method:String,
-                              path:String, bytes:ByteArray, ownership:ByteArray? = null): Map<String,String> {
+                              path:String, bytes:ByteArray, ownership:ByteArray? = null, next:ByteArray? = null): Map<String,String> {
         val now=(System.currentTimeMillis()/1000).toString()
         val nonce=c.encode(c.fresh())
         val fields=arrayOf(s.owner,s.account,device,method,path,now,nonce,c.hex(bytes),c.hex(token.toByteArray()))
         return buildMap {
             put("x-comfer-device",device); put("x-comfer-time",now); put("x-comfer-nonce",nonce)
             put("x-comfer-signature",c.sign(seed,c.tuple("comfer",1,"device-request","comfer-sync-v1",*fields)))
+            put("x-comfer-protection-version","1")
+            if(next!=null) put("x-comfer-next-ownership",c.sign(next,c.tuple("comfer",1,
+                "accept-ownership",account.origin,account.issuer,*fields)))
             if(ownership!=null) put("x-comfer-ownership",c.sign(ownership,c.tuple("comfer",1,
-                if(path=="/v1/devices/membership") "trust-device" else "enrollment",account.origin,account.issuer,*fields)))
+                when(path) {
+                    "/v1/devices/membership" -> "trust-device"
+                    "/v1/devices/remove" -> "remove-device"
+                    "/v1/devices/report-loss" -> "report-loss"
+                    "/v1/protection/prepare","/v1/protection/confirm" -> "protect-account"
+                    else -> "enrollment"
+                },account.origin,account.issuer,*fields)))
         }
     }
 
@@ -1406,6 +2146,51 @@ internal class LauncherEnrollment(
                 deviceHeaders(scope,device,seed,token,"PUT",path,bytes)
             } }, purpose)
 
+    private fun downloadPinnedNotePhoto(scope:EnrollmentScope,device:String,seed:ByteArray,id:String,guard:()->Unit,
+        descriptor:JSONObject?=null):ByteArray {
+        guard()
+        require(canonicalNoteId(id))
+        val requested=UUID.randomUUID().toString()
+        val body=JSONObject().put("version",1).put("generation",scope.generation)
+            .put("direction","download").put("objectId",id).put("leaseId",requested)
+        val lease=try { signed(scope,"objects/leases",body,device,seed,null).also { require(it.getString("leaseId")==requested) } }
+        catch(e:BillingResponse) {
+            if(e.status!=429 || e.reason!="object_transfer_limit") throw e
+            body.remove("leaseId")
+            try { signed(scope,"objects/leases",body.put("resume",true),device,seed,null) }
+            catch(resume:BillingResponse) {
+                if(resume.reason in setOf("invalid_request","object_transfer_unknown")) throw e
+                throw resume
+            }
+        }
+        val active=lease.getString("leaseId")
+        val size=lease.getString("ciphertextSize").toInt()
+        require(canonicalNoteId(active) && lease.getString("generation")==scope.generation &&
+            lease.getString("direction")=="download" && lease.getString("objectId")==id && lease.getString("purpose")=="media" &&
+            lease.getInt("partCount")==1 && lease.getInt("partBytes")==5*1024*1024 && lease.getInt("keyEpoch")==1 && size in 17..300016)
+        if(descriptor!=null) require(size==descriptor.getInt("size") && lease.getString("ciphertextSha256")==descriptor.getString("sha256"))
+        guard()
+        val bytes=account.downloadPhotoPart(scope.generation,active,scope.owner,size) { token,path ->
+            deviceHeaders(scope,device,seed,token,"GET",path,byteArrayOf())
+        }
+        require(bytes.size==size && c.hex(bytes)==lease.getString("ciphertextSha256"))
+        return bytes
+    }
+
+    private fun decodeNotePhoto(scope:EnrollmentScope,descriptor:JSONObject,bytes:ByteArray,master:ByteArray,
+        received:((JSONObject,ByteArray)->Unit)?=null):NoteImage {
+        require(descriptor.keys().asSequence().toSet()==setOf("objectId","size","sha256","nonce","key"))
+        val plain=c.openPhoto(scope,descriptor,bytes,master)
+        try {
+            val bounds=android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds=true }
+            android.graphics.BitmapFactory.decodeByteArray(plain,0,plain.size,bounds)
+            require(bounds.outMimeType in setOf("image/png","image/jpeg") && bounds.outWidth in 1..1440 && bounds.outHeight in 1..1440)
+            received?.invoke(descriptor,plain)
+            return NoteImage(id=descriptor.getString("objectId"),jpeg=android.util.Base64.encodeToString(plain,android.util.Base64.NO_WRAP),
+                width=bounds.outWidth,height=bounds.outHeight)
+        } finally { plain.fill(0) }
+    }
+
     private fun photoReader(scope:EnrollmentScope, device:String, seed:ByteArray, master:ByteArray,
                             guard:()->Unit, received:((JSONObject,ByteArray)->Unit)?=null): (JSONObject)->NoteImage {
         return { descriptor ->
@@ -1413,59 +2198,35 @@ internal class LauncherEnrollment(
             require(descriptor.keys().asSequence().toSet() == setOf("objectId","size","sha256","nonce","key"))
             val objectId=descriptor.getString("objectId")
             require(canonicalNoteId(objectId))
-            val size=descriptor.getInt("size")
-            require(size in 17..300_016)
-            val requested=UUID.randomUUID().toString()
-            val query=JSONObject().put("version",1).put("generation",scope.generation)
-                .put("direction","download").put("objectId",objectId)
-            val reply=try {
-                signed(scope,"objects/leases",query.put("leaseId",requested),device,seed,null)
-                    .also { require(it.getString("leaseId")==requested) }
-            } catch (e:BillingResponse) {
-                if(e.status!=429 || e.reason!="object_transfer_limit") throw e
-                query.remove("leaseId")
-                try { signed(scope,"objects/leases",query.put("resume",true),device,seed,null) }
-                catch (resume:BillingResponse) {
-                    if(resume.reason in setOf("invalid_request","object_transfer_unknown")) throw e
-                    throw resume
-                }
-            }
-            val lease=reply.getString("leaseId")
-            require(canonicalNoteId(lease))
-            require(reply.getString("generation")==scope.generation && reply.getString("direction")=="download" &&
-                reply.getString("purpose")=="media" && reply.getString("objectId")==objectId &&
-                reply.getInt("partCount")==1 && reply.getInt("partBytes")==5*1024*1024 && reply.getInt("keyEpoch")==1 &&
-                reply.getString("ciphertextSize")==size.toString() && reply.getString("ciphertextSha256")==descriptor.getString("sha256"))
+            val bytes=downloadPinnedNotePhoto(scope,device,seed,objectId,guard,descriptor)
             guard()
-            val bytes=account.downloadPhotoPart(scope.generation,lease,scope.owner,size) { token,path ->
-                deviceHeaders(scope,device,seed,token,"GET",path,byteArrayOf())
-            }
-            val plain=c.openPhoto(scope,descriptor,bytes,master)
-            try {
-                guard()
-                val bounds=android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds=true }
-                android.graphics.BitmapFactory.decodeByteArray(plain,0,plain.size,bounds)
-                require(bounds.outMimeType in setOf("image/png","image/jpeg") && bounds.outWidth in 1..1440 && bounds.outHeight in 1..1440)
-                received?.invoke(descriptor,plain)
-                NoteImage(id=objectId,jpeg=android.util.Base64.encodeToString(plain,android.util.Base64.NO_WRAP),
-                    width=bounds.outWidth,height=bounds.outHeight)
-            } finally { plain.fill(0) }
+            decodeNotePhoto(scope,descriptor,bytes,master,received)
         }
     }
 
     private fun signed(s: EnrollmentScope,path: String, body: JSONObject, deviceId: String,seed: ByteArray,ownership: ByteArray?): JSONObject {
+        if (WorkspaceRemoval.locked) {
+            WorkspaceRemoval.requireScope(slot(s))
+            check(path == "devices/membership" || path.startsWith("enrollment/"))
+        }
         val notes = !body.has("taskSchemaVersion") && !body.has("journalSchemaVersion")
         if(path=="sync/feed" && notes) body.put("noteSchemaVersion",2).put("noteOrderVersion",2).put("notePhotoVersion",2)
         if (BuildConfig.COMFER_JOURNAL_SYNC && BuildConfig.COMFER_JOURNAL_READER && path == "sync/feed" && !body.has("journalSchemaVersion"))
             body.put("journalReaderVersion", 3)
         val noteRead = notes && (path=="sync/feed" || path=="sync/state" || path.startsWith("sync/bootstrap/"))
-        if (noteRead && formatProtocol!=false) body.put("noteFormatVersion",1)
+        if (noteRead && formatProtocol!=false) body.put("noteFormatVersion",requestedNoteFormat)
         if (noteRead && payloadProtocol!=false) body.put("notePayloadVersion",1)
         fun perform()=account.enrollmentRequest(path,body,s.owner) { token ->
             deviceHeaders(s,deviceId,seed,token,"POST","/v1/"+path,body.toString().toByteArray(),ownership)
         }.second
         while(true) {
             try { return perform() } catch(e:BillingResponse) {
+                if (e.status == 403 && e.reason == "device_revoked") WorkspaceRemoval.block(context,slot(s),deviceId)
+                if(noteRead && body.optInt("noteFormatVersion")==2 && e.status==426 && e.reason=="note_format_upgrade_required") {
+                    requestedNoteFormat=1
+                    body.put("noteFormatVersion",1)
+                    continue
+                }
                 if(noteRead && body.has("noteFormatVersion") && e.status==400 && e.reason=="invalid_request") {
                     body.remove("noteFormatVersion")
                     try { return perform().also { formatProtocol=false } }
@@ -1487,6 +2248,122 @@ internal class LauncherEnrollment(
         }
     }
 
+    suspend fun removeDevice(s: EnrollmentScope, target: String, lost:Boolean=false) = withContext(Dispatchers.IO) {
+        if (lost) check(s.canReport)
+        check(s.deviceDirectory && s.ownerProof == true && UUID.fromString(target).toString() == target)
+        RandomAccessFile(File(context.noBackupFilesDir,slot(s)+".lock"),"rw").use { guard ->
+            guard.channel.tryLock().use { lock ->
+                checkNotNull(lock)
+                val local = requireNotNull(file(s).read())
+                val id = local.getString("id")
+                check(local.getBoolean("active") && id != target)
+                val seed = c.decode(local.getString("seed"),32)
+                try {
+                    val owner = c.decode(local.getString("ownerSigningSeed"),32)
+                    try {
+                        val body = JSONObject().put("version",1).put("generation",s.generation).put("targetDeviceId",target)
+                        val reply = signed(s,if(lost) "devices/report-loss" else "devices/remove",body,id,seed,owner)
+                        check(reply.getInt("version")==1 && reply.getString("deviceId")==target)
+                        if (lost) {
+                            check(reply.getString("status")=="lost_or_stolen" && reply.getString("accountId")==s.account &&
+                                reply.getString("generation")==s.generation && reply.getInt("lossEpoch")==local.optInt("epoch",1))
+                            s.reported=target
+                        } else check(reply.getString("status")=="removed")
+                    } finally { owner.fill(0) }
+                } finally { seed.fill(0) }
+            }
+        }
+    }
+
+    private suspend fun <T> withProtection(s:EnrollmentScope, visible:()->Boolean,
+        action:suspend (JSONObject,Pair<String,Long>)->T):T = withContext(Dispatchers.IO) {
+        val owner=requireNotNull(account.localOwner())
+        check(owner.first==s.owner && s.ownerProof==true && s.lossReporting &&
+            s.reported!=null && visible() && !WorkspaceRemoval.locked)
+        account.ensureVerifiedSession(owner)
+        RandomAccessFile(File(context.noBackupFilesDir,slot(s)+".lock"),"rw").use { guard ->
+            guard.channel.tryLock().use { lock ->
+                checkNotNull(lock)
+                val local=requireNotNull(file(s).read())
+                check(local.getBoolean("active") && local.getString("id")!=s.reported &&
+                    owner==account.localOwner() && visible())
+                action(local,owner)
+            }
+        }
+    }
+
+    // Called only from the successful device credential result for this grant.
+    suspend fun replacementWords(s:EnrollmentScope, visible:()->Boolean) = withProtection(s,visible) { local,owner ->
+        val pending=local.optJSONObject("protection")
+        val entropy=if(pending==null) c.fresh() else c.decode(pending.getString("entropy"),32)
+        try {
+            if(pending==null) {
+                val prior=c.storedMasters(local)
+                val identity=c.decode(local.getString("identity"),32)
+                val key=c.derive(entropy,s.account,"ownership-sign")
+                val wrap=c.derive(entropy,s.account,"recovery-wrap")
+                try {
+                    val root=c.rotateRoot(s.account,s.generation,c.publicKey(key),wrap,prior,identity)
+                    val body=JSONObject().put("version",1).put("generation",s.generation)
+                        .put("targetDeviceId",s.reported).put("requestId",UUID.randomUUID().toString()).put("root",root)
+                    check(visible() && account.localOwner()==owner)
+                    saveProtection(s,local) {
+                        it.put("protection",JSONObject().put("entropy",c.encode(entropy)).put("body",body.toString()))
+                    }
+                } finally { prior.fill(0); identity.fill(0); key.fill(0); wrap.fill(0) }
+            }
+            check(visible() && account.localOwner()==owner)
+            c.words(entropy,dictionary)
+        } finally { entropy.fill(0) }
+    }
+
+    suspend fun protect(s:EnrollmentScope,code:String?,visible:()->Boolean):Boolean = withProtection(s,visible) { local,owner ->
+        val pending=local.getJSONObject("protection")
+        val text=pending.getString("body")
+        val body=JSONObject(text)
+        val root=body.getJSONObject("root")
+        check(body.toString()==text && body.getString("generation")==s.generation && body.getString("targetDeviceId")==s.reported)
+        val id=local.getString("id")
+        val path=if(code==null) "protection/prepare" else "protection/confirm"
+        fun verify() {
+            check(visible() && owner==account.localOwner() && !WorkspaceRemoval.locked &&
+                file(s).read()?.optJSONObject("protection")?.optString("body")==text)
+        }
+        val entropy=c.decode(pending.getString("entropy"),32)
+        val key=c.derive(entropy,s.account,"ownership-sign")
+        val old=c.decode(local.getString("ownerSigningSeed"),32)
+        val device=c.decode(local.getString("seed"),32)
+        try {
+            val bytes=text.toByteArray()
+            check(c.publicKey(key)==root.getString("ownershipPublicKey"))
+            fun submit(source:PlayBillingAccount):JSONObject {
+                verify()
+                return source.enrollmentRequest(path,body,s.owner) { token ->
+                    deviceHeaders(s,id,device,token,"POST","/v1/"+path,bytes,old,key)
+                }.second
+            }
+            val result=if(code==null) submit(account) else {
+                check(pending.optBoolean("prepared") && Regex("[0-9]{6}").matches(code))
+                account.withEmailVerification(owner,code,::verify,::submit)
+            }
+            verify()
+            check(result.getInt("version")==1 && result.getString("accountId")==s.account &&
+                result.getString("generation")==s.generation && result.getString("requestId")==body.getString("requestId") &&
+                result.getString("proposalDigest")==c.hex(bytes) &&
+                result.getInt("keyEpoch")==root.getJSONObject("masterEnvelope").getInt("keyEpoch"))
+            if (code==null && result.getString("state")=="prepared") {
+                saveProtection(s,local) { it.getJSONObject("protection").put("prepared",true) }
+                account.send(account.resetEmail(owner))
+                false
+            } else {
+                check(result.getString("state")=="accepted")
+                s.latestRoot=root
+                adopt(s,local,entropy)
+                true
+            }
+        } finally { entropy.fill(0); key.fill(0); old.fill(0); device.fill(0) }
+    }
+
     suspend fun trustDevice(s: EnrollmentScope, phrase: String) = withContext(Dispatchers.IO) {
         check(s.ownerProof != null)
         RandomAccessFile(File(context.noBackupFilesDir,slot(s)+".lock"),"rw").use { guard ->
@@ -1497,24 +2374,51 @@ internal class LauncherEnrollment(
                 check(local.getBoolean("active"))
                 val id = local.getString("id")
                 val raw = try { c.entropy(phrase,dictionary) } catch (_: IllegalArgumentException) { throw WrongRecoveryWords() }
-                val ownership = try { c.derive(raw,s.account,"ownership-sign") } finally { raw.fill(0) }
-                try {
-                    if (c.publicKey(ownership) != s.root?.getString("ownershipPublicKey")) throw WrongRecoveryWords()
-                    val seed = c.decode(local.getString("seed"),32)
-                    var verified: Boolean? = null
-                    val status = try { membership(s,id,seed,ownership) { verified=it } } finally { seed.fill(0) }
-                    check(status=="active" && verified==true)
-                    synchronized(InstallationLossWatch) {
-                        synchronized(UnassignedLoss) {
-                            check(!UnassignedLoss.recorded(context,c.hex(c.tuple(slot(s),id))))
-                            val current=requireNotNull(store.read())
-                            check(current.optBoolean("active") && current.getString("id")==id &&
-                                  current.getString("seed")==local.getString("seed"))
-                            store.write(current.put("ownerSigningSeed",c.encode(ownership)))
-                        }
-                    }
-                    s.ownerProof=true
-                } finally { ownership.fill(0) }
+                adopt(s,local,raw)
+            }
+        }
+    }
+
+    private fun adopt(s:EnrollmentScope, local:JSONObject, raw:ByteArray) {
+        var master:ByteArray?=null
+        var identity:ByteArray?=null
+        val next=s.latestRoot
+        val id=local.getString("id")
+        val ownership=c.derive(raw,s.account,"ownership-sign")
+        try {
+            if (c.publicKey(ownership)!=(next ?: s.root)?.getString("ownershipPublicKey")) throw WrongRecoveryWords()
+            if (next!=null) {
+                val wrap=c.derive(raw,s.account,"recovery-wrap")
+                val keys=try { c.unlock(s.account,s.generation,next,wrap) } finally { wrap.fill(0) }
+                master=keys.first; identity=keys.second
+                check(c.continues(local,master,identity))
+            }
+            val seed=c.decode(local.getString("seed"),32)
+            var verified:Boolean?=null
+            val status=try { membership(s,id,seed,ownership) { verified=it } } finally { seed.fill(0) }
+            check(status=="active" && verified==true)
+            saveProtection(s,local) {
+                if (master!=null) it.put("master",c.encode(master)).put("epoch",c.activeEpoch(master))
+                it.remove("protection")
+                it.put("ownerSigningSeed",c.encode(ownership))
+            }
+            s.ownerProof=true
+        } finally {
+            raw.fill(0); ownership.fill(0); master?.fill(0); identity?.fill(0)
+        }
+    }
+
+    private fun saveProtection(s:EnrollmentScope, local:JSONObject, update:(JSONObject)->Unit) {
+        val id=local.getString("id")
+        synchronized(InstallationLossWatch) {
+            synchronized(UnassignedLoss) {
+                check(!UnassignedLoss.recorded(context,c.hex(c.tuple(slot(s),id))))
+                val store=file(s)
+                val current=requireNotNull(store.read())
+                check(current.optBoolean("active") && current.getString("id")==id &&
+                    current.getString("seed")==local.getString("seed") && current.optInt("epoch",1)==local.optInt("epoch",1))
+                update(current)
+                store.write(current)
             }
         }
     }
@@ -1564,8 +2468,8 @@ internal class LauncherEnrollment(
                     val id = pending?.getString("id") ?: UUID.randomUUID().toString()
                     val record = JSONObject().put("active",false).put("id",id).put("seed",c.encode(seed))
                     if (pending?.has("master") == true) {
-                        check(pending.getString("master") == c.encode(master) &&
-                            pending.getString("identity") == c.encode(identity))
+                        check((pending.getString("master") == c.encode(master) &&
+                            pending.getString("identity") == c.encode(identity)) || c.continues(pending,master,identity))
                         for (key in listOf("master","identity","epoch")) record.put(key,pending.get(key))
                     }
                     val body = JSONObject().put("version",1).put("generation",s.generation)
@@ -1593,8 +2497,12 @@ internal class LauncherEnrollment(
                     record.remove("proposal")
                     record.remove("pendingEntropy")
                     InstallationLossWatch.remember(context,account.origin,s,slot(s),id,seed)
-                    store.write(record.put("active",true).put("ownerSigningSeed",c.encode(ownership)).put("epoch",record.optInt("epoch",1)).put("master",c.encode(master)).put("identity",c.encode(identity)))
+                    store.write(record.put("active",true).put("ownerSigningSeed",c.encode(ownership)).put("epoch",c.activeEpoch(master)).put("master",c.encode(master)).put("identity",c.encode(identity)))
+                    WorkspaceRemoval.resume(context,slot(s),id)
                     s.ownerProof=true
+                    s.lossReporting=reply.optBoolean("lossReporting")
+                    // The network may have been validated before the grant existed.
+                    (context.applicationContext as? ComferApp)?.requestWorkspaceSync()
                 } finally { seed.fill(0) }
             } finally { master.fill(0); identity.fill(0) }
         } finally { ownership.fill(0); wrapping.fill(0) }

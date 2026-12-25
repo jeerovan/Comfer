@@ -32,6 +32,8 @@ and the installed skill. Live publication is a separate concrete action after
 the prepared candidate is reviewable; no experiment or schedule is implied.
 
 
+**Companion availability (CH-137).** Hold references to Comfer App in Play copy and images until the iOS and macOS releases are publicly downloadable. Check platform and regional availability before publication. Follow [the launcher sync requirements](PRD-SYNC.md).
+
 ## Requirement IDs
 
 PL-REQ-01 covers the baseline, PL-REQ-02 research, PL-REQ-03 candidate assets and copy, PL-REQ-04 collection and comparison, and PL-REQ-05 the reusable skill. PL-REQ-06 covers disclosure review, verified publication and exposure evaluation. Its three acceptance steps are tracked in the [listing plan](PLAN-PLAY-LISTING-IMPLEMENTATION.md).

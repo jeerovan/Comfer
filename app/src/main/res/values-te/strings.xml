@@ -16,6 +16,8 @@
     <string name="close">మూసివేయండి</string>
     <string name="applications">యాప్‌లు</string>
     <string name="contacts">సంప్రదింపులు</string>
+    <string name="contacts_empty">కాంటాక్ట్‌లు లేవు</string>
+    <string name="contacts_unavailable">కాంటాక్ట్‌లు అందుబాటులో లేవు</string>
     <string name="search">వెతకండి</string>
 
     <string name="requires_contact_permission">
@@ -319,6 +321,7 @@
     <string name="show_hide_status_bar">స్టేటస్ బార్‌ను చూపించు/దాచు</string>
     <string name="more_from_jeerovan">Jeerovan నుండి మరిన్ని యాప్‌లు</string>
     <string name="parcel_party_subtitle">మీకు పజిళ్లు ఇష్టమా?</string>
+    <string name="panic_rush_subtitle">ఒక్క చక్రంపై సమతుల్యం పాటించగలరా?</string>
     <string name="fife_subtitle">ఎన్‌క్రిప్ట్ చేయబడిన క్లౌడ్ నిల్వ</string>
     <string name="scroll_speed">స్క్రోల్ వేగం</string>
     <string name="title_glass_effect">గాజు ప్రభావం</string>

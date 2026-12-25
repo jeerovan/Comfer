@@ -8,7 +8,8 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import com.jeerovan.comfer.rememberDrawableBitmapPainter
 import android.content.Context
 import android.content.Intent
-import android.app.ActivityOptions
+import androidx.core.app.ActivityOptionsCompat
+import com.jeerovan.comfer.PreferenceManager
 import android.os.Bundle
 import android.provider.Settings
 import androidx.appcompat.app.AppCompatActivity
@@ -16,6 +17,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.animateFloatAsState
@@ -26,6 +28,7 @@ import androidx.compose.foundation.selection.triStateToggleable
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.semantics.Role
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.foundation.border
@@ -58,6 +61,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -65,21 +69,39 @@ import androidx.compose.ui.unit.dp
 import com.jeerovan.comfer.MyNotificationListenerService
 import com.jeerovan.comfer.ui.theme.ComferTheme
 import com.jeerovan.comfer.R
+import com.jeerovan.comfer.widgetPackageUpdates
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 // Bound third-party resource work without letting one stuck icon prevent a newer
 // notification from loading. View composition and input must never wait for it.
-private val notificationIconDispatcher = Dispatchers.IO.limitedParallelism(2)
+private val notificationResourceDispatcher = Dispatchers.IO.limitedParallelism(2)
 
 class NotificationInboxActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        NotificationPreferences.initialize(this)
         enableEdgeToEdge()
-        setContent { ComferTheme { NotificationInbox(onBack = ::finish, initialApp = intent.getStringExtra("app"), initialControls = intent.getBooleanExtra("controls", false)) } }
+        setContent {
+            ComferTheme {
+                NotificationInbox(onBack = ::finish, initialApp = intent.getStringExtra("app"),
+                    initialControls = intent.getBooleanExtra("controls", false))
+                var offerAccess by rememberSaveable { mutableStateOf(intent.getBooleanExtra(EXTRA_OFFER_ACCESS, false)) }
+                if (offerAccess) NotificationAccessOnboarding {
+                    // A launcher Home intent can clear this activity without delivering RESULT_OK.
+                    PreferenceManager.setBoolean(this@NotificationInboxActivity, PreferenceManager.PENDING_WEATHER_OFFER, true)
+                    offerAccess = false
+                }
+            }
+        }
     }
     override fun onResume() {
         super.onResume()
@@ -87,11 +109,17 @@ class NotificationInboxActivity : AppCompatActivity() {
         lifecycleScope.launch { NotificationQuietHours.reconcile(this@NotificationInboxActivity) }
     }
     companion object {
-        fun open(context: Context, app: String? = null, controls: Boolean = false): Boolean {
+        private const val EXTRA_OFFER_ACCESS = "offerNotificationAccess"
+
+        fun open(
+            context: Context, app: String? = null, controls: Boolean = false,
+            guided: Boolean = false,
+        ): Boolean {
             val intent = Intent(context, NotificationInboxActivity::class.java)
                 .putExtra("app", app)
                 .putExtra("controls", controls)
-            val transition = ActivityOptions.makeCustomAnimation(
+                .putExtra(EXTRA_OFFER_ACCESS, guided)
+            val transition = ActivityOptionsCompat.makeCustomAnimation(
                 context,
                 R.anim.notification_inbox_enter,
                 R.anim.notification_inbox_underlay,
@@ -99,6 +127,21 @@ class NotificationInboxActivity : AppCompatActivity() {
             return com.jeerovan.comfer.launchInternalActivity(context, intent, transition.toBundle())
         }
     }
+}
+
+@Composable
+private fun notificationDataReady(history: Boolean): Boolean {
+    val context = LocalContext.current.applicationContext
+    var ready by remember(history) {
+        mutableStateOf(if (history) NotificationHistory.initialized else NotificationPreferences.initialized)
+    }
+    if (!ready) LaunchedEffect(history) {
+        withContext(Dispatchers.IO) {
+            if (history) NotificationHistory.initialize(context) else NotificationPreferences.initialize(context)
+        }
+        ready = true
+    }
+    return ready
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -112,10 +155,11 @@ fun NotificationHomeEntry(
     showBorder: Boolean = false,
     maxVisibleIcons: Int = 5,
     glass: Boolean = false,
+    glassBackground: androidx.compose.ui.graphics.Color? = null,
 ) {
     val context = LocalContext.current
     val resources = LocalResources.current
-    remember { NotificationPreferences.initialize(context); true }
+    if (!notificationDataReady(history = false)) return
     LaunchedEffect(hasAccess) { MyNotificationListenerService.refresh(context) }
     val config by NotificationPreferences.state.collectAsState()
     val recoveryNeeded by NotificationPreferences.recoveryNeeded.collectAsState()
@@ -132,33 +176,37 @@ fun NotificationHomeEntry(
     val listContent: LazyListScope.() -> Unit = {
         if (apps.isEmpty()) item {
             Box(Modifier.size(targetSize), contentAlignment = Alignment.Center) {
-                NotificationContrastIcon(androidx.compose.ui.graphics.vector.rememberVectorPainter(Icons.Outlined.Inbox), iconSize, color, glass)
+                NotificationContrastIcon(androidx.compose.ui.graphics.vector.rememberVectorPainter(Icons.Outlined.Inbox), iconSize, color, glass, glassBackground)
             }
         } else items(visible, key = { it.appId }) { item ->
-            val notification = activeNotifications.firstOrNull { it.key == item.key }?.notification
-            // A fresh state holder prevents an obsolete request from restoring its
-            // artwork after notification replacement or a configuration change.
-            val smallIcon = remember(item.key, item.revision, notification, context,
+            val postedIcon = activeNotifications.firstOrNull { it.key == item.key }?.smallIcon
+            // A refresh can recreate every Android Icon. Keep the displayed artwork
+            // for this notification while a newer request replaces it.
+            val smallIcon = remember(item.key, context,
                 android.content.res.Configuration(resources.configuration)) {
                 mutableStateOf<android.graphics.drawable.Drawable?>(null)
             }
-            LaunchedEffect(smallIcon) {
-                smallIcon.value = withContext(notificationIconDispatcher) {
-                    loadNotificationSmallIcon(context, notification)
+            LaunchedEffect(smallIcon, item.revision, postedIcon) {
+                smallIcon.value = withContext(notificationResourceDispatcher) {
+                    loadNotificationSmallIcon(context, postedIcon)
                 }
             }
             Box(Modifier.size(targetSize), contentAlignment = Alignment.Center) {
                 // Pass original artwork: the renderer decides whether tint/glass is safe.
                 // Pre-tinting here destroys opaque/adaptive logos before it can inspect them.
-                NotificationContrastIcon(rememberDrawableBitmapPainter(smallIcon.value), iconSize, color, glass)
+                NotificationContrastIcon(rememberDrawableBitmapPainter(smallIcon.value), iconSize, color, glass, glassBackground)
             }
         }
         if (apps.size > visible.size) item {
             Box(Modifier.size(targetSize), contentAlignment = Alignment.Center) {
                 val text = "+${apps.size - visible.size}"
                 val style = LocalTextStyle.current.copy(shadow = androidx.compose.ui.graphics.Shadow(notificationIconShadowColor(color), androidx.compose.ui.geometry.Offset(0f, 1f), 4f))
-                if (glass) com.jeerovan.comfer.WidgetGlassText(text, color, style)
-                else Text(text, color = color, style = style)
+                if (glass) {
+                    val colors = remember(color, glassBackground) {
+                        com.jeerovan.comfer.GlassTextColors(color, glassBackground, com.jeerovan.comfer.WidgetGlassFinish.Symbol)
+                    }
+                    com.jeerovan.comfer.WidgetGlassText(text, colors, style)
+                } else Text(text, color = color, style = style)
             }
         }
     }
@@ -173,17 +221,103 @@ fun NotificationHomeEntry(
     }
 }
 
-internal fun loadNotificationSmallIcon(context: Context, notification: android.app.Notification?): android.graphics.drawable.Drawable? =
-    runCatching { notification?.smallIcon?.loadDrawable(context)?.mutate() }.getOrNull()
+internal fun loadNotificationSmallIcon(context: Context, icon: android.graphics.drawable.Icon?): android.graphics.drawable.Drawable? =
+    runCatching { icon?.loadDrawable(context)?.mutate() }.getOrNull()
         ?: androidx.core.content.res.ResourcesCompat.getDrawable(context.resources, android.R.drawable.ic_dialog_info, context.theme)
 
-internal fun appLabel(context: Context, packageName: String): String = runCatching {
-    context.packageManager.getApplicationLabel(context.packageManager.getApplicationInfo(packageName, 0)).toString()
-}.getOrDefault(packageName)
+// One request per package per visible inbox. Only the lookup itself runs off Main.
+private class InboxLabels(val scope: CoroutineScope? = null) {
+    val requests = mutableMapOf<String, Deferred<String>>()
+}
+
+private val LocalInboxLabels = compositionLocalOf<InboxLabels?> { null }
+
+@Composable
+internal fun WithInboxLabels(content: @Composable () -> Unit) {
+    val context = LocalContext.current
+    val owner = LocalLifecycleOwner.current
+    val config = LocalConfiguration.current
+    var labels by remember(context, owner, config) { mutableStateOf(InboxLabels()) }
+    LaunchedEffect(context, owner, config) {
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            // The initial signal follows receiver registration. Resume also retries missed updates.
+            widgetPackageUpdates(context.applicationContext).collectLatest {
+                coroutineScope {
+                    labels = InboxLabels(this)
+                    awaitCancellation()
+                }
+            }
+        }
+    }
+    CompositionLocalProvider(LocalInboxLabels provides labels, content = content)
+}
+
+private fun loadNotificationLabel(context: Context, packageName: String): String = try {
+    val manager = context.packageManager
+    manager.getApplicationLabel(manager.getApplicationInfo(packageName, 0)).toString()
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (_: Exception) {
+    packageName
+}
+
+@Composable
+internal fun appLabel(context: Context, packageName: String): String {
+    val config = LocalConfiguration.current
+    val labels = LocalInboxLabels.current
+    var label by remember(context, config, packageName) { mutableStateOf(packageName) }
+    LaunchedEffect(context, config, packageName, labels) {
+        if (labels == null) {
+            label = withContext(notificationResourceDispatcher) { loadNotificationLabel(context, packageName) }
+        } else {
+            val scope = labels.scope ?: return@LaunchedEffect
+            label = labels.requests.getOrPut(packageName) {
+                scope.async(notificationResourceDispatcher) { loadNotificationLabel(context, packageName) }
+            }.await()
+        }
+    }
+    return label
+}
+
+/** Only a fresh, unlocked result may expose history. Null means a check is pending. */
+@Composable
+private fun rememberHistoryLocked(): Boolean? {
+    val context = LocalContext.current
+    val owner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
+    var locked by remember(context, owner) { mutableStateOf<Boolean?>(null) }
+    LifecycleResumeEffect(context, owner) {
+        val checks = scope.launch {
+            while (true) {
+                locked = withContext(Dispatchers.IO) {
+                    try {
+                        context.getSystemService(android.app.KeyguardManager::class.java)?.isDeviceLocked != false
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: RuntimeException) {
+                        true
+                    }
+                }
+                delay(500)
+            }
+        }
+        onPauseOrDispose {
+            checks.cancel()
+            locked = null
+        }
+    }
+    return locked
+}
+
+@Composable
+fun NotificationInbox(onBack: () -> Unit, initialApp: String? = null, initialControls: Boolean = false) {
+    if (!notificationDataReady(history = true)) return
+    WithInboxLabels { NotificationInboxContent(onBack, initialApp, initialControls) }
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun NotificationInbox(onBack: () -> Unit, initialApp: String? = null, initialControls: Boolean = false) {
+private fun NotificationInboxContent(onBack: () -> Unit, initialApp: String?, initialControls: Boolean) {
     val context = LocalContext.current
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
@@ -191,20 +325,21 @@ fun NotificationInbox(onBack: () -> Unit, initialApp: String? = null, initialCon
     val config by NotificationPreferences.state.collectAsState()
     val recoveryNeeded by NotificationPreferences.recoveryNeeded.collectAsState()
     val quietStatus by NotificationQuietHours.state.collectAsState()
-    remember { NotificationHistory.initialize(context); true }
     val savedHistory by NotificationHistory.records.collectAsState()
-    var historyLocked by remember { mutableStateOf(context.getSystemService(android.app.KeyguardManager::class.java).isDeviceLocked) }
-    LaunchedEffect(Unit) { while (true) { historyLocked = context.getSystemService(android.app.KeyguardManager::class.java).isDeviceLocked; delay(500) } }
-
     LaunchedEffect(config.paused, config.quietSchedule) { NotificationQuietHours.reconcile(context) }
     var app by rememberSaveable { mutableStateOf(initialApp) }
     var savedTab by rememberSaveable { mutableStateOf(false) }
+    var pendingSavedOpen by remember { mutableStateOf<SavedNotification?>(null) }
+    val lockState = if (savedTab) rememberHistoryLocked() else null
+    val historyLocked = lockState != false
     var savedQuery by rememberSaveable { mutableStateOf("") }
     var savedSelections by rememberSaveable { mutableStateOf(emptyList<String>()) }
     var savedCollapsed by rememberSaveable { mutableStateOf(emptyList<String>()) }
     var savedDeleteConfirm by rememberSaveable { mutableStateOf(false) }
     val savedCopies = if (historyLocked) emptyList() else savedNotificationsMatching(savedHistory, savedQuery, snapshot.items)
-    LaunchedEffect(savedCopies) {
+    LaunchedEffect(savedCopies, lockState) {
+        // A pending read is not a confirmed lock or removal of the selection.
+        if (lockState == null) return@LaunchedEffect
         savedSelections = savedSelections.filter { id -> savedCopies.any { it.id == id } }
         savedDeleteConfirm = false
     }
@@ -292,6 +427,7 @@ fun NotificationInbox(onBack: () -> Unit, initialApp: String? = null, initialCon
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) pendingSavedOpen = null
             if (event == Lifecycle.Event.ON_RESUME && awaitingSettingsReturn) {
                 awaitingSettingsReturn = false
                 actionsVisible = false; settings = false
@@ -301,6 +437,34 @@ fun NotificationInbox(onBack: () -> Unit, initialApp: String? = null, initialCon
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
+    pendingSavedOpen?.let { copy ->
+        val eligible = screen == "saved" && !historyLocked && copy in savedCopies
+        LaunchedEffect(copy, eligible) {
+            if (!eligible) {
+                pendingSavedOpen = null
+                return@LaunchedEffect
+            }
+            // Archived text has no reusable PendingIntent. Only resolve the current profile.
+            val intent = if (copy.profile == android.os.Process.myUserHandle().hashCode()) {
+                withContext(Dispatchers.IO) {
+                    try {
+                        context.packageManager.getLaunchIntentForPackage(copy.app)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: RuntimeException) {
+                        null
+                    }
+                }
+            } else null
+            // A pause or a change to the saved copy can invalidate a lookup already in Binder.
+            if (pendingSavedOpen != copy) return@LaunchedEffect
+            pendingSavedOpen = null
+            if (!savedTab || settings || actionsVisible || lifecycleOwner.lifecycle.currentState != Lifecycle.State.RESUMED ||
+                copy !in NotificationHistory.records.value) return@LaunchedEffect
+            val launched = intent != null && runCatching { context.startActivity(intent) }.isSuccess
+            status = if (launched) "" else resources.getString(R.string.notification_saved_app_open_failed)
+        }
+    }
     val records = notificationChildren(snapshot.items).filter { item ->
         app == null || item.appId == app
     }.sortedWith(if (config.chronological) compareByDescending<NotificationItem> { it.postedAt }
@@ -309,7 +473,9 @@ fun NotificationInbox(onBack: () -> Unit, initialApp: String? = null, initialCon
     val selectedItems = records.filter { selections[it.key] == it.revision && selectionSession == snapshot.sessionId }
     val canBatchManage = snapshot.health == ListenerHealth.CONNECTED && selectedItems.isNotEmpty() &&
         selectedItems.size == selections.size && selectedItems.all { canManageNotification(it, config.protectedApps) }
-    LaunchedEffect(screen, returnRevision) {
+    val awaitingHistory = savedTab && lockState == null
+    LaunchedEffect(screen, returnRevision, awaitingHistory) {
+        if (awaitingHistory) return@LaunchedEffect
         if (lastScreen != screen || returnRevision > 0) {
             val anchor = selectedKey ?: selections.keys.firstOrNull()
             val index = notificationAnchorIndex(displayRows, anchor)
@@ -429,11 +595,20 @@ fun NotificationInbox(onBack: () -> Unit, initialApp: String? = null, initialCon
                         } else if (settingsPage == "history") {
                             item { settingsStateHolder.SaveableStateProvider(settingsPage) { NotificationHistorySettings() } }
                         } else if (settingsPage == "rule_editor") {
-                            if (ruleSourceSavedId != null && historyLocked) item { Text(stringResource(R.string.ui_unlock_your_device_to_view_saved_notifications)) }
-                            else if (ruleSourceSavedId != null && savedActionSource == null) item { Text(stringResource(R.string.ui_this_saved_notification_is_no_longer_available)) }
-                            else item { key(editingRuleId, ruleSourceKey, ruleSourceSavedId) {
-                                NotificationRuleEditor(editingRuleId, source = snapshot.items.firstOrNull { it.key == ruleSourceKey }, savedSource = savedActionSource,
-                                    onSaved = { if (ruleFromActions) { settings = false; settingsPage = "root" } else settingsPage = "filters" })
+                            item { key(editingRuleId, ruleSourceKey, ruleSourceSavedId) {
+                                // Hide the editor during a fresh lock check without resetting unsaved edits.
+                                val draft = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+                                when {
+                                    ruleSourceSavedId != null && historyLocked -> {
+                                        if (lockState == true) Text(stringResource(R.string.ui_unlock_your_device_to_view_saved_notifications))
+                                    }
+                                    ruleSourceSavedId != null && savedActionSource == null ->
+                                        Text(stringResource(R.string.ui_this_saved_notification_is_no_longer_available))
+                                    else -> draft.SaveableStateProvider("editor") {
+                                        NotificationRuleEditor(editingRuleId, source = snapshot.items.firstOrNull { it.key == ruleSourceKey }, savedSource = savedActionSource,
+                                            onSaved = { if (ruleFromActions) { settings = false; settingsPage = "root" } else settingsPage = "filters" })
+                                    }
+                                }
                             } }
                         } else if (settingsPage == "filters") {
                             item { NotificationRulesSettings(onEdit = { editingRuleId = it; ruleSourceKey = null; ruleSourceSavedId = null; ruleFromActions = false; settingsPage = "rule_editor" }) }
@@ -446,8 +621,9 @@ fun NotificationInbox(onBack: () -> Unit, initialApp: String? = null, initialCon
                         }
                     } else if (actionsVisible) {
                         val targetApp = actionApp
-                        if (savedTab && historyLocked) item { Text(stringResource(R.string.ui_unlock_your_device_to_view_saved_notifications)) }
-                        else if (targetApp == null) item { Text(stringResource(R.string.ui_this_app_is_no_longer_available)) }
+                        if (savedTab && historyLocked) {
+                            if (lockState == true) item { Text(stringResource(R.string.ui_unlock_your_device_to_view_saved_notifications)) }
+                        } else if (targetApp == null) item { Text(stringResource(R.string.ui_this_app_is_no_longer_available)) }
                         else item {
                             val targetId = "$actionProfile:$targetApp"
                             NotificationAppActions(appLabel(context, targetApp), targetId in config.protectedApps,
@@ -500,12 +676,12 @@ fun NotificationInbox(onBack: () -> Unit, initialApp: String? = null, initialCon
                                 },
                             )
                         }
-                        if (historyLocked) item { Text(stringResource(R.string.ui_unlock_your_device_to_view_saved_notifications)) }
-                        else {
+                        if (lockState == true) item { Text(stringResource(R.string.ui_unlock_your_device_to_view_saved_notifications)) }
+                        else if (!historyLocked) {
                             val copies = savedCopies
                             if (copies.isEmpty()) item { Text(stringResource(R.string.notification_saved_empty)) }
                             savedNotificationItems(copies, config.chronological, savedCollapsed.toSet(), config.pinned,
-                                savedSelections.toSet(), !busy,
+                                savedSelections.toSet(), !busy && pendingSavedOpen == null,
                                 onCollapse = { id -> savedCollapsed = if (id in savedCollapsed) savedCollapsed - id else savedCollapsed + id },
                                 onSelect = { id -> savedSelections = if (id in savedSelections) savedSelections - id else savedSelections + id; savedDeleteConfirm = false },
                                 onGroupSelect = { appId ->
@@ -514,12 +690,7 @@ fun NotificationInbox(onBack: () -> Unit, initialApp: String? = null, initialCon
                                     savedDeleteConfirm = false
                                 },
                                 onOpen = { copy ->
-                                    // Archived text has no reusable PendingIntent. Never launch into a different profile.
-                                    val launched = copy.profile == android.os.Process.myUserHandle().hashCode() && runCatching {
-                                        val intent = context.packageManager.getLaunchIntentForPackage(copy.app) ?: return@runCatching false
-                                        context.startActivity(intent); true
-                                    }.getOrDefault(false)
-                                    status = if (launched) "" else resources.getString(R.string.notification_saved_app_open_failed)
+                                    if (pendingSavedOpen == null) pendingSavedOpen = copy
                                 },
                                 onDelete = { copy ->
                                     val deleted = NotificationHistory.delete(copy.id)
@@ -617,7 +788,7 @@ fun NotificationInbox(onBack: () -> Unit, initialApp: String? = null, initialCon
                 if ((access == false || snapshot.health != ListenerHealth.CONNECTED) && !settings && !savedTab) {
                     FlowRow(Modifier.fillMaxWidth().testTag("notification-connection-actions")) {
                        TextButton(modifier = Modifier.weight(1f), onClick = { MyNotificationListenerService.refresh(context, force = true) }) { Text(stringResource(R.string.notification_refresh)) }
-                       TextButton(modifier = Modifier.weight(1f), onClick = { runCatching { context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) } }) { Text(stringResource(R.string.notification_access_settings)) }
+                       TextButton(modifier = Modifier.weight(1f), onClick = { openNotificationAccessSettings(context) }) { Text(stringResource(R.string.notification_access_settings)) }
                     }
                 }
                 if (confirmation && settings) FlowRow(Modifier.fillMaxWidth()) {

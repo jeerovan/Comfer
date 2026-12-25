@@ -19,6 +19,8 @@ class NoteSelectionProvider : ContentProvider() {
     companion object {
         @Volatile private var selection: Pair<Uri, String>? = null
 
+        internal fun clearSelection() { selection = null }
+
         internal fun clip(context: Context, text: String): ClipData {
             if (text.length <= 64 * 1024) {
                 selection = null

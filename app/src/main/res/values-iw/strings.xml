@@ -17,6 +17,8 @@
     <string name="close">סגור</string>
     <string name="applications">אפליקציות</string>
     <string name="contacts">אנשי קשר</string>
+    <string name="contacts_empty">אין אנשי קשר</string>
+    <string name="contacts_unavailable">אנשי הקשר לא זמינים</string>
     <string name="search">חיפוש</string>
 
     <string name="requires_contact_permission">
@@ -317,6 +319,7 @@
     <string name="show_hide_status_bar">הצג/הסתר שורת מצב</string>
     <string name="more_from_jeerovan">אפליקציות נוספות מאת Jeerovan</string>
     <string name="parcel_party_subtitle">אוהבים חידות?</string>
+    <string name="panic_rush_subtitle">אפשר לשמור על שיווי משקל על גלגל אחד?</string>
     <string name="fife_subtitle">אחסון ענן מוצפן</string>
     <string name="scroll_speed">מהירות גليלה</string>
     <string name="title_glass_effect">אפקט זכוכית</string>

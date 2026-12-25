@@ -343,4 +343,9 @@
     <string name="guide_last_refresh_label">கடைசியாக வெற்றிகரமாக புதுப்பித்தல்</string>
     <string name="weather_enable_location">இருப்பிடத்தை இயக்கவும்</string>
     <string name="weather_location_unavailable">இருப்பிடம் கிடைக்கவில்லை</string>
+    <string name="notification_access_prompt_title">எந்த அறிவிப்பையும் தவறவிடாதீர்கள்</string>
+    <string name="notification_access_prompt_body">முகப்புத் திரையில் அறிவிப்புகளையும் ஆப்ஸ் பேட்ஜ்களையும் பார்க்கவும், இன்பாக்ஸில் அறிவிப்புகளை நிர்வகிக்கவும் அவற்றைப் படிக்க Comfer ஐ அனுமதிக்கவும். Android அமைப்புகளில் Comfer ஐத் தேர்ந்தெடுத்து அறிவிப்பு அணுகலை இயக்கவும்.</string>
+    <string name="notification_access_enable">அணுகலை இயக்கு</string>
+    <string name="notification_access_later">பிறகு</string>
+    <string name="weather_setup_body">முகப்புத் திரையில் தற்போதைய வெப்பநிலையைப் பார்க்கலாம். Open-Meteo இலிருந்து உள்ளூர் வானிலைத் தகவலைப் பெற Comfer உங்கள் தோராயமான இருப்பிடத்தைப் பயன்படுத்துகிறது.</string>
 </resources>

@@ -4,6 +4,8 @@ import android.appwidget.AppWidgetHostView
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Context
+import android.content.ContextWrapper
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.widget.RemoteViews
@@ -25,6 +27,47 @@ import org.junit.Test
 
 class WidgetHostRemovalTest {
     @get:Rule val compose = createEmptyComposeRule()
+
+    @Test fun startingWithBuiltInWidgetsDoesNotAcquireTheWidgetServiceOrCreateHosts() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        var services = 0
+        var hostLoopers = 0
+        val context = object : ContextWrapper(instrumentation.targetContext) {
+            override fun getSystemService(name: String): Any? {
+                if (name == Context.APPWIDGET_SERVICE) services++
+                return super.getSystemService(name)
+            }
+
+            // AppWidgetHost asks its context for the callback looper on construction.
+            override fun getMainLooper(): Looper {
+                hostLoopers++
+                return super.getMainLooper()
+            }
+        }
+        lateinit var hosts: WidgetHostManager
+        instrumentation.runOnMainSync {
+            hosts = WidgetHostManager(context).apply { initHosts() }
+            hosts.startListening()
+        }
+        try {
+            instrumentation.waitForIdleSync()
+            assertEquals("Unexpected service and host setup", 0 to 0, services to hostLoopers)
+            instrumentation.runOnMainSync {
+                val left = hosts.leftHost
+                assertSame(left, hosts.leftHost)
+                assertEquals(1, hostLoopers)
+                hosts.stopListening()
+                hosts.startListening()
+                assertSame(left, hosts.leftHost)
+                assertEquals(1, hostLoopers)
+                assertNotSame(left, hosts.rightHost)
+                assertNotSame(left, hosts.mainHost)
+                assertEquals(3, hostLoopers)
+            }
+        } finally {
+            instrumentation.runOnMainSync { hosts.cleanup() }
+        }
+    }
 
     private fun shell(command: String): String = ParcelFileDescriptor.AutoCloseInputStream(
         InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command)

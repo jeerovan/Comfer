@@ -76,19 +76,25 @@ internal object NotificationHistory {
     val captureGap = gapState.asStateFlow()
     private var store: NotificationHistoryStore? = null
     private var redactionPlaceholder: String? = null
-    @Volatile private var initialized = false
+    @Volatile internal var initialized = false
+        private set
     @Volatile private var epoch = 0L
+    @androidx.annotation.WorkerThread
     @Synchronized fun initialize(context: Context) {
         if (initialized) return
         NotificationPreferences.initialize(context)
         redactionPlaceholder = notificationRedactionPlaceholder(context)
-        initialized = true
-        store = NotificationHistoryStore(File(context.applicationContext.noBackupFilesDir, "notification-history"))
+        // Clearing history also deletes its encryption key. Keep archived owners' keys intact.
+        val home = com.jeerovan.comfer.LauncherHomes.active(context)
+        val cipher = if (home == com.jeerovan.comfer.LauncherHomes.INITIAL) NotificationHistoryCipher()
+            else NotificationHistoryCipher("comfer.notification.history.v1.$home")
+        store = NotificationHistoryStore(File(context.applicationContext.noBackupFilesDir, "notification-history"), cipher)
         scope.launch {
             try { mutable.value = store!!.read(); prune() } catch (_: Exception) { fail() }
             for (work in queue) try { work() } catch (_: Exception) { fail() }
         }
         scope.launch { while (true) { delay(60_000); queue.send { if (!errorState.value) prune() } } }
+        initialized = true
     }
     private suspend fun fail() {
         errorState.value = true

@@ -38,7 +38,6 @@ internal fun SettingsDestination(title: String, subtitle: String, onClick: () ->
 internal fun NotificationHistorySettings() {
     val context = LocalContext.current
     val resources = LocalResources.current
-    remember { NotificationHistory.initialize(context); true }
     val config by NotificationPreferences.state.collectAsState()
     val records by NotificationHistory.records.collectAsState()
     val failed by NotificationHistory.failed.collectAsState()

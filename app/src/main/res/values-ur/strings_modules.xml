@@ -461,4 +461,6 @@
     <string name="tasks_reorder_hint">ایک کام کو تھامے رکھو، پھر اسے دوبارہ ترتیب دینے کے لیے گھماؤ.</string>
     <string name="tasks_list_hint">فہرست کا نام بدلنے یا فہرست کو حذف کرنے کے لیے کام فہرست کے نام پر ٹک کریں.</string>
     <string name="module_purple">جامنی</string>
+    <string name="tasks_open_failed">کام نہیں کھل سکے۔ فون کا لاک کھولیں اور خالی جگہ چیک کریں۔ محفوظ کیے گئے کام ری سیٹ نہیں ہوئے۔</string>
+    <string name="tasks_component_unavailable">کاموں کے لیے درکار ایک جزو دستیاب نہیں ہے۔ Google Play پر Comfer کی اپ ڈیٹ چیک کریں۔ ایپ کا ڈیٹا صاف نہ کریں۔</string>
 </resources>

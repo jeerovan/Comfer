@@ -4,8 +4,7 @@ import com.jeerovan.comfer.notes.Note
 import com.jeerovan.comfer.journals.JournalCloudRevision
 import com.jeerovan.comfer.notes.NoteEdit
 import com.jeerovan.comfer.notes.canonicalNoteId
-import com.jeerovan.comfer.notes.supportsPhotoOrPlainSync
-import com.jeerovan.comfer.notes.supportsPlainSync
+import com.jeerovan.comfer.notes.hasSupportedSyncContent
 import com.google.crypto.tink.subtle.Ed25519Sign
 import com.google.crypto.tink.subtle.XChaCha20Poly1305
 import java.security.MessageDigest
@@ -80,11 +79,54 @@ internal object EnrollmentCrypto {
         } finally { bytes.fill(0) }
     }
 
-    private fun context(account: String,generation: String,role: String) =
-        tuple("comfer",1,"key-wrap",account,generation,1,role)
-    private fun seal(key: ByteArray, raw: ByteArray, aad: ByteArray): JSONObject {
+    private fun context(account: String,generation: String,role: String,epoch:Int=1) =
+        tuple("comfer",1,"key-wrap",account,generation,epoch,role)
+    // Old grants contain one key. Later grants append a 32-byte key per epoch.
+    fun activeEpoch(keys:ByteArray):Int {
+        require(keys.isNotEmpty() && keys.size % 32 == 0)
+        return keys.size / 32
+    }
+
+    // Only accept a strict extension of this installation's original key history.
+    fun continues(local:JSONObject, masters:ByteArray, identity:ByteArray):Boolean {
+        val old = storedMasters(local)
+        try {
+            if (masters.size <= old.size || masters.size % 32 != 0) return false
+            val stable = decode(local.getString("identity"),32)
+            try {
+                var diff = 0
+                for (i in old.indices) diff = diff or (old[i].toInt() xor masters[i].toInt())
+                return java.security.MessageDigest.isEqual(stable,identity) && diff == 0
+            } finally { stable.fill(0) }
+        } finally { old.fill(0) }
+    }
+
+    fun storedMasters(record:JSONObject):ByteArray {
+        val epoch=record.optInt("epoch",1)
+        require(epoch in 1..Int.MAX_VALUE / 32)
+        return decode(record.getString("master"),epoch * 32)
+    }
+
+    private inline fun <T> withMaster(keys:ByteArray,epoch:Int,block:(ByteArray)->T):T {
+        require(epoch in 1..activeEpoch(keys))
+        if(keys.size==32) return block(keys)
+        val key=keys.copyOfRange((epoch-1)*32,epoch*32)
+        return try { block(key) } finally { key.fill(0) }
+    }
+
+    private fun wrapDataKey(keys:ByteArray,key:ByteArray,aad:ByteArray):JSONObject {
+        val epoch=activeEpoch(keys)
+        return withMaster(keys,epoch) { seal(it,key,aad,epoch) }
+    }
+
+    private fun openDataKey(keys:ByteArray,box:JSONObject,aad:ByteArray):ByteArray {
+        val epoch=box.get("keyEpoch") as Int
+        return withMaster(keys,epoch) { open(it,box,aad,epoch) }
+    }
+
+    private fun seal(key: ByteArray, raw: ByteArray, aad: ByteArray, epoch:Int=1): JSONObject {
         val encrypted = XChaCha20Poly1305(key).encrypt(raw,aad)
-        return JSONObject().put("version",1).put("keyEpoch",1).put("algorithm","xchacha20poly1305-ietf")
+        return JSONObject().put("version",1).put("keyEpoch",epoch).put("algorithm","xchacha20poly1305-ietf")
             .put("nonce",encode(encrypted.copyOfRange(0,24))).put("ciphertext",encode(encrypted.copyOfRange(24,encrypted.size)))
     }
     fun newNoteMember(scope: EnrollmentScope, note: com.jeerovan.comfer.notes.Note, mutation: String,
@@ -104,6 +146,7 @@ internal object EnrollmentCrypto {
 
     private fun noteSchema(note: Note): Int {
         val active = when {
+            note.content.hasChecklistIds -> if (note.content.images.isEmpty()) 11 else 13
             note.content.images.isNotEmpty() && note.content.marks.isNotEmpty() -> 9
             note.content.marks.isNotEmpty() -> 7
             note.content.images.isNotEmpty() -> 5
@@ -141,7 +184,7 @@ internal object EnrollmentCrypto {
 
     private fun noteMember(scope: EnrollmentScope, note: Note, authored: NoteEdit, operation: String,
                            baseRevision: Long, master: ByteArray, identity: ByteArray, storePayload: ((ByteArray)->String)?): JSONObject {
-        require(note.copy(content=note.content.copy(marks=emptyList())).supportsPlainSync())
+        require(note.content.images.isEmpty() && note.hasSupportedSyncContent())
         if (note.content.marks.isNotEmpty()) note.content.validate()
         note.content.requireEditableSize()
         val wireId = noteIdentity(identity,note.id)
@@ -151,7 +194,7 @@ internal object EnrollmentCrypto {
 
     fun photoMember(scope:EnrollmentScope,note:Note,edit:NoteEdit,operation:String,base:Long,master:ByteArray,identity:ByteArray,
                     descriptors:List<JSONObject>, storePayload: ((ByteArray)->String)? = null):JSONObject {
-        require(note.copy(content=note.content.copy(marks=emptyList())).supportsPhotoOrPlainSync() && descriptors.isNotEmpty() && descriptors.size==note.content.images.size)
+        require(note.hasSupportedSyncContent() && descriptors.isNotEmpty() && descriptors.size == note.content.images.size)
         val schema=noteSchema(note)
         if (note.content.marks.isNotEmpty()) note.content.validate()
         note.content.requireEditableSize()
@@ -182,7 +225,7 @@ internal object EnrollmentCrypto {
             val sealed=XChaCha20Poly1305(key).encrypt(data,aad("bytes"))
             val bytes=sealed.copyOfRange(24,sealed.size)
             val descriptor=JSONObject().put("objectId",objectId).put("size",bytes.size).put("sha256",hex(bytes))
-                .put("nonce",encode(sealed.copyOfRange(0,24))).put("key",seal(master,key,aad("key")))
+                .put("nonce",encode(sealed.copyOfRange(0,24))).put("key",wrapDataKey(master,key,aad("key")))
             return JSONObject().put("descriptor",descriptor).put("bytes",encode(bytes))
         } finally { key.fill(0) }
     }
@@ -243,7 +286,7 @@ internal object EnrollmentCrypto {
         val wire = member.get("id") as String
         decode(wire, 32)
         val box = member.getJSONObject("envelope")
-        require(box.get("version") == 1 && box.get("schemaVersion") == 1 && box.get("keyEpoch") == 1)
+        require(box.get("version") == 1 && box.get("schemaVersion") == 1)
         val objects = member.getJSONArray("objects")
         require(objects.length() <= 2)
         val doc = openEntity(scope, "journal", wire, operation, base, 1, box, master, readPayload = readPayload)
@@ -290,7 +333,7 @@ internal object EnrollmentCrypto {
         return encodeJournal(scope, doc, operation, base, master, identity, storePayload)
     }
 
-    private fun encodeJournal(scope: EnrollmentScope, doc: JSONObject, operation: String, base: Long,
+    internal fun encodeJournal(scope: EnrollmentScope, doc: JSONObject, operation: String, base: Long,
                               master: ByteArray, identity: ByteArray, storePayload: ((ByteArray) -> String)?): JSONObject {
         require(base >= 0 && canonicalNoteId(operation))
         validateJournalText(doc)
@@ -356,26 +399,45 @@ internal object EnrollmentCrypto {
     }
 
     fun taskDeletion(scope:EnrollmentScope, id:String, replacement:String, edit:NoteEdit, operation:String, base:Long,
-                     master:ByteArray, identity:ByteArray, kind:String="task"):JSONObject {
-        require(kind=="task" || kind=="journal")
+                     master:ByteArray, identity:ByteArray, kind:String="task", listName:String?=null, destination:String?=null):JSONObject {
+        require(kind=="note" || kind=="task" || kind=="journal" || kind=="task-list")
+        require((kind=="task-list") == (listName != null))
         require(base>0 && canonicalNoteId(operation) && canonicalNoteId(replacement) && replacement!=id)
         val wire=taskIdentity(identity,kind,id)
-        val doc=JSONObject().put("version",1).put("id",id).put("replacementId",replacement)
+        val schema = if (destination == null) 1 else 2
+        val doc=JSONObject().put("version",schema).put("id",id).put("replacementId",replacement)
             .put("edit",JSONObject().put("utcMicros",edit.utcMicros).put("id",edit.id))
-        val sealed=encryptedMember(scope,"$kind-deletion",wire,operation,base,1,doc.toString().toByteArray(Charsets.UTF_8),master)
+        if (kind == "task-list") {
+            require(!listName.isNullOrBlank() && listName.length <= 200 && id.isNotBlank() && id.length <= 256)
+            doc.put("name", listName)
+        }
+        if (destination != null) {
+            require(kind=="task-list" && destination.isNotBlank() && destination.length<=256 && destination!=id && destination!=replacement)
+            doc.put("destination",destination)
+        }
+        val sealed=encryptedMember(scope,"$kind-deletion",wire,operation,base,schema,doc.toString().toByteArray(Charsets.UTF_8),master)
         return JSONObject().put("kind",kind).put("id",wire).put("action","delete").put("parents",JSONArray())
             .put("baseRevision",base.toString()).put("deletion",sealed.getJSONObject("envelope"))
     }
 
     fun openTaskDeletion(scope:EnrollmentScope,member:JSONObject,operation:String,base:Long,master:ByteArray,identity:ByteArray, kind:String="task"):JSONObject {
-        require(kind=="task" || kind=="journal")
+        require(kind=="note" || kind=="task" || kind=="journal" || kind=="task-list")
         require(member.getString("kind")==kind && member.getString("action")=="delete" && !member.has("objects") && !member.has("envelope"))
         val wire=member.getString("id")
         val box=member.getJSONObject("deletion")
-        require(base>0 && box.get("schemaVersion")==1 && canonicalNoteId(operation))
-        val doc=openEntity(scope,"$kind-deletion",wire,operation,base,1,box,master)
+        val schema=box.get("schemaVersion") as Int
+        require(base>0 && (schema==1 || (kind=="task-list" && schema==2)) && canonicalNoteId(operation))
+        val doc=openEntity(scope,"$kind-deletion",wire,operation,base,schema,box,master)
         val id=doc.getString("id"); val replacement=doc.getString("replacementId"); val edit=doc.getJSONObject("edit")
-        require(doc.length()==4 && doc.get("version")==1 && taskIdentity(identity,kind,id)==wire &&
+        if (kind=="task-list") {
+            val name = doc.get("name") as String
+            require(name.isNotBlank() && name.length <= 200 && id.isNotBlank() && id.length <= 256)
+        }
+        if (schema==2) {
+            val target=doc.get("destination") as String
+            require(target.isNotBlank() && target.length<=256 && target!=id && target!=replacement)
+        }
+        require(doc.length()==(if (schema==2) 6 else if (kind=="task-list") 5 else 4) && doc.get("version")==schema && taskIdentity(identity,kind,id)==wire &&
             canonicalNoteId(replacement) && replacement!=id && edit.length()==2 &&
             (edit.get("utcMicros") is Long || edit.get("utcMicros") is Int) && edit.getLong("utcMicros")>=0 && canonicalNoteId(edit.getString("id")))
         return doc
@@ -395,7 +457,7 @@ internal object EnrollmentCrypto {
         }.sortedBy { it.first }
         val wire = member.get("id") as String
         val box = member.getJSONObject("envelope")
-        require(box.get("version") == 1 && box.get("schemaVersion") == 1 && box.get("keyEpoch") == 1)
+        require(box.get("version") == 1 && box.get("schemaVersion") == 1)
         val record = TaskDocument.parse(openEntity(scope,"task",wire,operation,base,1,box,master,parents))
         require(taskIdentity(identity,"task",record.task.id) == wire && taskParents(identity,record) == parents)
         return record
@@ -425,10 +487,40 @@ internal object EnrollmentCrypto {
         }.sortedBy { it.first }
         val wire=member.get("id") as String
         val box=member.getJSONObject("envelope")
-        require(box.get("version")==1 && box.get("schemaVersion")==1 && box.get("keyEpoch")==1)
+        require(box.get("version")==1 && box.get("schemaVersion")==1)
         val doc=openEntity(scope,kind,wire,op,base,1,box,master,parents)
         require(taskCollectionParents(kind,doc,identity)==parents && taskIdentity(identity,kind,doc.getString("id"))==wire)
         return doc
+    }
+
+    fun sealLayout(scope: EnrollmentScope, op: String, home: LauncherLayout, master: ByteArray): JSONObject {
+        require(canonicalNoteId(op))
+        val plain = home.encode().toByteArray()
+        try {
+            require(plain.size <= 256 * 1024 - 16)
+            return encryptedMember(scope, "launcher-layout", op, op, 0, 1, plain, master).getJSONObject("envelope")
+        } finally { plain.fill(0) }
+    }
+
+    fun openLayout(scope: EnrollmentScope, op: String, box: JSONObject, master: ByteArray): LauncherLayout {
+        require(canonicalNoteId(op))
+        require(box.getInt("schemaVersion") == 1 && box.getInt("version") == 1)
+        val doc = openEntity(scope, "launcher-layout", op, op, 0, 1, box, master)
+        return kotlinx.serialization.json.Json.decodeFromString<LauncherLayout>(doc.toString())
+    }
+
+    fun sealLabels(scope:EnrollmentScope,op:String,edits:org.json.JSONArray,master:ByteArray):JSONObject {
+        val plain=JSONObject().put("version",1).put("edits",edits).toString().toByteArray()
+        require(plain.size<=256*1024-16)
+        return encryptedMember(scope,"label",op,op,0,1,plain,master).getJSONObject("envelope")
+    }
+
+    fun openLabels(scope:EnrollmentScope,op:String,box:JSONObject,master:ByteArray):org.json.JSONArray {
+        require(com.jeerovan.comfer.notes.canonicalNoteId(op))
+        require(box.getInt("schemaVersion")==1 && box.getInt("version")==1)
+        val doc=openEntity(scope,"label",op,op,0,1,box,master)
+        require(doc.getInt("version")==1 && doc.length()==2)
+        return doc.getJSONArray("edits").also { require(it.length() in 1..64) }
     }
 
     private fun entityContext(scope: EnrollmentScope, kind: String, id: String, operation: String,
@@ -442,9 +534,9 @@ internal object EnrollmentCrypto {
         val context = entityContext(scope,kind,wireId,operation,baseRevision,schema,parentTuple(parents))
         val key = fresh()
         try {
-            val wrapped = seal(master, key, tuple(*context, "data-key"))
+            val wrapped = wrapDataKey(master, key, tuple(*context, "data-key"))
             val data = XChaCha20Poly1305(key).encrypt(plain, tuple(*context))
-            val box = JSONObject().put("version", 1).put("schemaVersion", schema).put("keyEpoch", 1)
+            val box = JSONObject().put("version", 1).put("schemaVersion", schema).put("keyEpoch", activeEpoch(master))
                 .put("wrappedKey", wrapped).put("nonce", encode(data.copyOfRange(0, 24)))
             val ciphertext = data.copyOfRange(24, data.size)
             val objects = org.json.JSONArray()
@@ -470,7 +562,18 @@ internal object EnrollmentCrypto {
 
     fun openAuthoredNote(scope: EnrollmentScope, wireId: String, operation: String, baseRevision: Long,
                          box: JSONObject, master: ByteArray, identity: ByteArray,
-                         readPhoto: ((JSONObject)->com.jeerovan.comfer.notes.NoteImage)? = null, metadataOnly:Boolean=false, readPayload: ((JSONObject)->ByteArray)? = null): AuthoredNote {
+                         readPhoto: ((JSONObject)->com.jeerovan.comfer.notes.NoteImage)? = null, metadataOnly:Boolean=false, readPayload: ((JSONObject)->ByteArray)? = null): AuthoredNote =
+        openNoteDocument(scope,wireId,operation,baseRevision,box,master,identity,readPhoto,metadataOnly,readPayload).authored
+
+    internal class NoteDocument(val authored:AuthoredNote, val document:JSONObject) {
+        val objects:List<String> = document.optJSONArray("photos")?.let { photos ->
+            List(photos.length()) { photos.getJSONObject(it).getString("objectId") }
+        }.orEmpty()
+    }
+
+    private fun openNoteDocument(scope: EnrollmentScope, wireId: String, operation: String, baseRevision: Long,
+                         box: JSONObject, master: ByteArray, identity: ByteArray,
+                         readPhoto: ((JSONObject)->com.jeerovan.comfer.notes.NoteImage)? = null, metadataOnly:Boolean=false, readPayload: ((JSONObject)->ByteArray)? = null): NoteDocument {
         fun uuid(value: String) = java.util.UUID.fromString(value).also {
             require(it.toString() == value && it.version() == 4 && it.variant() == 2)
         }
@@ -481,10 +584,10 @@ internal object EnrollmentCrypto {
         }
         uuid(operation)
         val schema=integer(box,"schemaVersion")
-        val hasPhotos = schema in 3L..6L || schema in 9L..10L
-        val positioned = schema in 5L..6L || schema in 9L..10L
-        val formatted = schema in 7L..10L
-        require(baseRevision >= 0 && box.getInt("version") == 1 && schema in 1L..10L && (!hasPhotos || readPhoto!=null || metadataOnly) && box.getInt("keyEpoch") == 1)
+        val hasPhotos = schema in 3L..6L || schema in 9L..10L || schema in 13L..14L
+        val positioned = schema in 5L..6L || schema in 9L..10L || schema in 13L..14L
+        val formatted = schema in 7L..14L
+        require(baseRevision >= 0 && box.getInt("version") == 1 && schema in 1L..14L && (!hasPhotos || readPhoto!=null || metadataOnly))
         val doc = openEntity(scope,"note",wireId,operation,baseRevision,schema.toInt(),box,master,readPayload=readPayload)
         val fields=setOf("version","id","title","text","createdUtcMillis","edit","order","pinned","color")
         val inBin=schema % 2L == 0L
@@ -529,12 +632,54 @@ internal object EnrollmentCrypto {
         }
         val content=com.jeerovan.comfer.notes.NoteContent(title=title,text=text,images=images,marks=marks)
         content.validate()
+        require(content.hasChecklistIds == (schema >= 11L))
         if (box.has("payloadObject") || formatted) content.requireEditableSize()
         val note = Note(id=id,
             content=content,
             createdAt=integer(doc,"createdUtcMillis"), updatedAt=micros / 1000,
             order=integer(doc,"order"), deletedAt=deletedAt, pinned=doc.get("pinned") as Boolean, color=doc.get("color") as String)
-        return AuthoredNote(note, NoteEdit(micros,edit.getString("id")))
+        return NoteDocument(AuthoredNote(note, NoteEdit(micros,edit.getString("id"))),doc)
+    }
+
+    /** The sync envelope contains all the data needed to compare and resend a photo edit.
+     * Photo bytes stay in their existing immutable objects. */
+    fun openProtectedRevision(scope:EnrollmentScope, wire:String, member:JSONObject, operation:String, base:Long,
+                              master:ByteArray, identity:ByteArray, readPayload:((JSONObject)->ByteArray)?=null):NoteDocument? {
+        if(member.getString("id")!=wire || member.getString("kind")!="note" || member.optString("action")!="put") return null
+        val box=member.getJSONObject("envelope")
+        val schema=box.getInt("schemaVersion")
+        if(schema !in setOf(1,3,5,7,9,11,13)) return null
+        val payload = if(box.has("payloadObject")) box.getString("payloadObject") else null
+        if(payload != null && readPayload == null) return null
+        val version=openNoteDocument(scope,wire,operation,base,box,master,identity,metadataOnly=true,readPayload=readPayload)
+        val ids=version.objects
+        val refs = ids + listOfNotNull(payload)
+        val pins = member.optJSONArray("objects")
+        if(refs.isNotEmpty() && pins==null) return null
+        if(pins!=null) require(pins.length()==refs.size && List(pins.length(),pins::getString).toSet()==refs.toSet() &&
+            refs.distinct().size==refs.size)
+        if(schema in setOf(3,5,9,13)) {
+            require(ids.isNotEmpty() && ids.all(::canonicalNoteId) && ids.distinct().size==ids.size)
+            if(schema!=3) {
+                val offsets=version.document.getJSONArray("photoOffsets")
+                require(offsets.length()==ids.size)
+                val end=com.jeerovan.comfer.notes.NoteFormatting.canvas(version.authored.note.content).length
+                val positions=List(offsets.length()) { offsets.get(it) as Int }
+                require(positions.all { it in 0..end } && positions.zipWithNext().all { it.first<=it.second })
+            }
+        } else require(ids.isEmpty())
+        return version
+    }
+
+    fun rebaseProtectedRevision(scope:EnrollmentScope, wire:String, version:NoteDocument, operation:String,
+                                base:Long, master:ByteArray, replacementId:String?=null, storePayload:((ByteArray)->String)?=null):JSONObject {
+        val doc=if(replacementId==null) version.document else {
+            require(base==0L && canonicalNoteId(replacementId))
+            JSONObject(version.document.toString()).put("id",replacementId)
+        }
+        val member=encryptedMember(scope,"note",wire,operation,base,doc.getInt("version"),doc.toString().toByteArray(Charsets.UTF_8),master,storePayload=storePayload)
+        version.objects.forEach { member.getJSONArray("objects").put(it) }
+        return member
     }
 
     fun openPhoto(scope:EnrollmentScope, descriptor:JSONObject, ciphertext:ByteArray, master:ByteArray):ByteArray =
@@ -545,7 +690,7 @@ internal object EnrollmentCrypto {
         val objectId=descriptor.getString("objectId")
         require(ciphertext.size==descriptor.getInt("size") && hex(ciphertext)==descriptor.getString("sha256"))
         fun context(use:String)=tuple("comfer",1,purpose,scope.account,scope.generation,objectId,1,use)
-        val key=open(master,descriptor.getJSONObject("key"),context("key"))
+        val key=openDataKey(master,descriptor.getJSONObject("key"),context("key"))
         return try {
             XChaCha20Poly1305(key).decrypt(decode(descriptor.getString("nonce"),24)+ciphertext,context("bytes"))
         } finally { key.fill(0) }
@@ -558,7 +703,7 @@ internal object EnrollmentCrypto {
                               box:JSONObject,master:ByteArray):com.jeerovan.comfer.notes.NoteGroupOrder {
         validateOrder(group,operation,baseRevision)
         val schema=box.get("schemaVersion")
-        require(box.get("version")==1 && (schema==1 || schema==2) && box.get("keyEpoch")==1)
+        require(box.get("version")==1 && (schema==1 || schema==2))
         val doc=openEntity(scope,"note-order",group,operation,baseRevision,schema as Int,box,master)
         require(doc.get("version")==schema && doc.get("id")==group)
         val stamp=if (schema==2) {
@@ -575,7 +720,9 @@ internal object EnrollmentCrypto {
                            baseRevision: Long, schema: Int, box: JSONObject, master: ByteArray,
                            parents: List<Pair<String,String>> = emptyList(), readPayload: ((JSONObject)->ByteArray)? = null): JSONObject {
         val context = entityContext(scope,kind,wireId,operation,baseRevision,schema,parentTuple(parents))
-        val key = open(master, box.getJSONObject("wrappedKey"), tuple(*context, "data-key"))
+        val wrapped = box.getJSONObject("wrappedKey")
+        require(box.get("keyEpoch") == wrapped.get("keyEpoch"))
+        val key = openDataKey(master, wrapped, tuple(*context, "data-key"))
         try {
             val encrypted = if (box.has("payloadObject")) {
                 require((kind == "note" || kind == "journal") && !box.has("ciphertext"))
@@ -598,8 +745,9 @@ internal object EnrollmentCrypto {
         } finally { key.fill(0) }
     }
 
-    private fun open(key: ByteArray, box: JSONObject,aad: ByteArray): ByteArray {
-        require(box.length()==5 && box.getInt("version")==1 && box.getInt("keyEpoch")==1 && box.getString("algorithm")=="xchacha20poly1305-ietf")
+    private fun open(key: ByteArray, box: JSONObject,aad: ByteArray,epoch:Int=1): ByteArray {
+        require(box.get("keyEpoch")==epoch)
+        require(box.length()==5 && box.getInt("version")==1 && box.getString("algorithm")=="xchacha20poly1305-ietf")
         return XChaCha20Poly1305(key).decrypt(decode(box.getString("nonce"),24) + decode(box.getString("ciphertext"),48),aad)
     }
     fun root(account: String,generation: String,owner: String,wrap: ByteArray): JSONObject {
@@ -613,9 +761,35 @@ internal object EnrollmentCrypto {
             } finally { identity.fill(0) }
         } finally { master.fill(0) }
     }
+    fun rotateRoot(account:String,generation:String,owner:String,wrap:ByteArray,
+                   previous:ByteArray,identity:ByteArray):JSONObject {
+        val epoch=activeEpoch(previous)+1
+        val active=fresh()
+        return try {
+            val history=JSONArray()
+            for (n in 1 until epoch) withMaster(previous,n) {
+                history.put(seal(wrap,it,context(account,generation,"master",n),n))
+            }
+            JSONObject().put("ownershipPublicKey",owner)
+                .put("masterEnvelope",seal(wrap,active,context(account,generation,"master",epoch),epoch))
+                .put("identityEnvelope",seal(active,identity,context(account,generation,"logical-identity",epoch),epoch))
+                .put("previousMasterEnvelopes",history)
+        } finally { active.fill(0) }
+    }
+
     fun unlock(account: String,generation: String,root: JSONObject,wrap: ByteArray): Pair<ByteArray,ByteArray> {
-        val master = open(wrap,root.getJSONObject("masterEnvelope"),context(account,generation,"master"))
-        return try { master to open(master,root.getJSONObject("identityEnvelope"),context(account,generation,"logical-identity")) }
-        catch (e: Exception) { master.fill(0); throw e }
+        val history=if (root.has("previousMasterEnvelopes")) root.getJSONArray("previousMasterEnvelopes") else JSONArray()
+        val epoch=history.length()+1
+        val masters=ByteArray(epoch*32)
+        try {
+            for(n in 1..epoch) {
+                val box=if(n==epoch) root.getJSONObject("masterEnvelope") else history.getJSONObject(n-1)
+                val key=open(wrap,box,context(account,generation,"master",n),n)
+                try { key.copyInto(masters,(n-1)*32) } finally { key.fill(0) }
+            }
+            return masters to withMaster(masters,epoch) {
+                open(it,root.getJSONObject("identityEnvelope"),context(account,generation,"logical-identity",epoch),epoch)
+            }
+        } catch(e:Exception) { masters.fill(0);throw e }
     }
 }

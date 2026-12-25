@@ -25,8 +25,8 @@ class NotificationSmallIconTest {
             bitmap.setPixel(x, 8, Color.WHITE)
             return Notification.Builder(context).setSmallIcon(Icon.createWithBitmap(bitmap)).build()
         }
-        val first = loadNotificationSmallIcon(context, notification(3))!!.toBitmap(16, 16)
-        val second = loadNotificationSmallIcon(context, notification(12))!!.toBitmap(16, 16)
+        val first = loadNotificationSmallIcon(context, notification(3).smallIcon)!!.toBitmap(16, 16)
+        val second = loadNotificationSmallIcon(context, notification(12).smallIcon)!!.toBitmap(16, 16)
         assertEquals(Color.WHITE, first.getPixel(3, 8))
         assertEquals(Color.TRANSPARENT, first.getPixel(12, 8))
         assertEquals(Color.WHITE, second.getPixel(12, 8))
@@ -36,7 +36,7 @@ class NotificationSmallIconTest {
     @Test fun missingSmallIconHasGenericFallback() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         assertNotNull(loadNotificationSmallIcon(context, null))
-        assertNotNull(loadNotificationSmallIcon(context, Notification()))
+        assertNotNull(loadNotificationSmallIcon(context, Notification().smallIcon))
     }
 
     @Test fun opaqueSmallIconKeepsLogoWithWhiteTintAndGlass() {
@@ -60,7 +60,7 @@ class NotificationSmallIconTest {
     private fun verifyArtwork(icon: Icon, background: Int) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val notification = Notification.Builder(context).setSmallIcon(icon).build()
-        val source = loadNotificationSmallIcon(context, notification)!!.toOwnedBitmap()!!
+        val source = loadNotificationSmallIcon(context, notification.smallIcon)!!.toOwnedBitmap()!!
         try {
             for (glass in listOf(false, true)) {
                 val rendered = renderNotificationContrastIcon(BitmapPainter(source.asImageBitmap()),

@@ -69,7 +69,7 @@ internal class LauncherNoteOrderWriter(
     private fun orderMember(group:String,head:Head?,ids:List<String>,edit:NoteEdit?,op:String)=
         EnrollmentCrypto.newNoteOrderMember(scope,group,ids,op,head?.revision ?: 0,master,edit)
 
-    private fun prepareContent(original:JSONObject):JSONObject {
+    private fun prepareContent(original:JSONObject, creationPlacement:(()->List<String>)?):JSONObject {
         val op=original.getString("operationId")
         val body=JSONObject(original.toString()).put("noteOrderVersion",2)
         val members=body.getJSONArray("members")
@@ -81,14 +81,18 @@ internal class LauncherNoteOrderWriter(
             EnrollmentCrypto.openAuthoredNote(scope,wire,op,base,member.getJSONObject("envelope"),master,identity,metadataOnly=true,readPayload=readPayload).note
         val prior=previous(wire,base)
         if (prior?.content?.marks?.isNotEmpty()==true || next?.content?.marks?.isNotEmpty()==true)
-            body.put("noteFormatVersion",1)
+            body.put("noteFormatVersion",if (prior?.content?.hasChecklistIds==true || next?.content?.hasChecklistIds==true) 2 else 1)
         val from=group(prior)
         val to=group(next)
         if (from==to) return body
         val shared=heads()
         if (shared.isEmpty()) return body
         val id=requireNotNull(next ?: prior).id
-        val visible=known(next)
+        val visible=if(creationPlacement==null) known(next) else {
+            check(to!=null)
+            val accepted=shared[to]?.order?.members.orEmpty().toHashSet()
+            mapOf(to to creationPlacement().filter { it==id || it in accepted })
+        }
         for (g in listOfNotNull(from,to).distinct()) {
             val head=shared[g]
             val local=visible[g].orEmpty()
@@ -122,7 +126,7 @@ internal class LauncherNoteOrderWriter(
     }
 
     // A pre-upgrade packet can already have a receipt for its exact bytes.
-    fun content(original:JSONObject):JSONObject {
+    fun content(original:JSONObject, creationPlacement:(()->List<String>)?=null):JSONObject {
         val member=original.getJSONArray("members").getJSONObject(0)
         val wire=member.getString("id")
         val op=original.getString("operationId")
@@ -134,7 +138,7 @@ internal class LauncherNoteOrderWriter(
         }
         var frozen=previous
         for (attempt in 0..1) {
-            val body=frozen ?: prepareContent(original).also { guard();journal.write(it) }
+            val body=frozen ?: prepareContent(original,creationPlacement).also { guard();journal.write(it) }
             try {
                 val reply=send(body)
                 if(body.getJSONArray("members").length()>1) cachedHeads=null

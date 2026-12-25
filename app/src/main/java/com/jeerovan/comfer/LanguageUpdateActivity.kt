@@ -43,6 +43,9 @@ class LanguageUpdateActivity : AppCompatActivity() {
             try {
                 val appLocale = LocaleListCompat.forLanguageTags(localeTag)
                 AppCompatDelegate.setApplicationLocales(appLocale)
+                if (BuildConfig.COMFER_LAYOUT_SYNC) {
+                    PreferenceManager.setString(application, LauncherLayoutActivation.LOCAL_LOCALE, appLocale.toLanguageTags())
+                }
 
                 // IMPORTANT: Wait briefly or let the system recreate handling close this.
                 // However, setApplicationLocales usually triggers a recreation of the *calling* activity

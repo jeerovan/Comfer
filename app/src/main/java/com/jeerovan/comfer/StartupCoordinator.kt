@@ -1,5 +1,7 @@
 package com.jeerovan.comfer
 
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
@@ -24,6 +26,12 @@ internal class StartupGate {
         get() = _state.value is StartupState.Ready
 
     suspend fun awaitReady() {
+        // Most calls arrive after startup. Match StateFlow's cancellation check
+        // without opening a subscription for an already available snapshot.
+        if (isReady) {
+            currentCoroutineContext().ensureActive()
+            return
+        }
         state.first { it is StartupState.Ready }
     }
 

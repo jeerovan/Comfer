@@ -11,12 +11,15 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal fun wallpaperSchedule(context: Context, now: Long): WallpaperSchedule {
     val directory = PreferenceManager.getWallpaperDirectory(context)
@@ -65,12 +68,21 @@ internal object WallpaperScheduler {
         }
     }
 
-    internal fun enqueue(context: Context) {
+    internal suspend fun enqueue(context: Context) {
         try {
-            WorkManager.getInstance(context).enqueueUniqueWork("WallpaperSolarBoundary", ExistingWorkPolicy.KEEP,
+            val result = WorkManager.getInstance(context).enqueueUniqueWork("WallpaperSolarBoundary", ExistingWorkPolicy.KEEP,
                 OneTimeWorkRequestBuilder<ImageWorker>()
                     .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).build())
-                    .build()).result.get(2, TimeUnit.SECONDS)
+                    .build()).result
+            // Release the IO worker while waiting. A timeout ends only our wait, so a
+            // queued WorkManager operation can still complete after the broadcast.
+            if (!result.isDone) {
+                val ready = CompletableDeferred<Unit>()
+                result.addListener({ ready.complete(Unit) }, Runnable::run)
+                withTimeoutOrNull(2_000) { ready.await() }
+                    ?: throw TimeoutException("Wallpaper enqueue acknowledgement timed out")
+            }
+            result.get(0, TimeUnit.MILLISECONDS) // Surface a completed operation's failure.
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: LinkageError) {
@@ -82,14 +94,26 @@ internal object WallpaperScheduler {
 }
 
 class WallpaperBoundaryReceiver : BroadcastReceiver() {
+    private companion object {
+        // The broadcast deadline includes time spent waiting for a worker. An elastic IO
+        // view can run even when ordinary IO is full, including during a previous enqueue.
+        val receiverDispatcher = Dispatchers.IO.limitedParallelism(2)
+    }
+
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action !in setOf(WallpaperScheduler.ACTION, Intent.ACTION_BOOT_COMPLETED,
-                Intent.ACTION_TIME_CHANGED, Intent.ACTION_TIMEZONE_CHANGED, Intent.ACTION_MY_PACKAGE_REPLACED)) return
+        val startupWaitMillis = when (intent.action) {
+            // Android can queue reminders behind this receiver. Leave room for their
+            // six-second deadline. ComferApp requests a fresh schedule after startup
+            // succeeds, even if this boot or update broadcast has already finished.
+            Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED -> 2_000L
+            WallpaperScheduler.ACTION, Intent.ACTION_TIME_CHANGED, Intent.ACTION_TIMEZONE_CHANGED -> 6_000L
+            else -> return
+        }
         val pending = goAsync()
-        CoroutineScope(Dispatchers.IO).launch {
+        CoroutineScope(receiverDispatcher).launch {
             try {
                 (context.applicationContext as? ComferApp)?.initializeApplicationData()
-                withTimeout(6_000) { StartupCoordinator.awaitReady() }
+                withTimeout(startupWaitMillis) { StartupCoordinator.awaitReady() }
                 WallpaperScheduler.schedule(context.applicationContext)
                 if (PreferenceManager.getAutoWallpapers(context)) WallpaperScheduler.enqueue(context.applicationContext)
             } catch (cancelled: CancellationException) {

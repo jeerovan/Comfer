@@ -41,7 +41,13 @@ object NotificationPreferences {
     private val mutableRecoveryNeeded = MutableStateFlow(false)
     val recoveryNeeded = mutableRecoveryNeeded.asStateFlow()
     @Volatile private var preferences: android.content.SharedPreferences? = null
+    internal val initialized get() = preferences != null
+    // A post queued before the first read belongs to the saved rules, never a later edit.
+    internal var initialGeneration = 0L
+        private set
     private val writes = Mutex()
+    private var onUserEdit: () -> Unit = {}
+    @androidx.annotation.WorkerThread
     fun initialize(context: Context) {
         // A warm reader can use the published state while a writer commits to disk.
         if (preferences == null) initializeOnce(context)
@@ -56,6 +62,9 @@ object NotificationPreferences {
             mutableRecoveryNeeded.value = true
             NotificationConfiguration(setup = true, paused = true)
         }
+        val app = context.applicationContext as? com.jeerovan.comfer.ComferApp
+        onUserEdit = { app?.requestHomeEditSync() }
+        initialGeneration = mutable.value.generation
         preferences = prefs
     }
     @Synchronized private fun save(reset: Boolean = false, transform: (NotificationConfiguration) -> NotificationConfiguration): Boolean {
@@ -67,9 +76,9 @@ object NotificationPreferences {
         return true
     }
     suspend fun update(transform: (NotificationConfiguration) -> NotificationConfiguration): Boolean =
-        writes.withLock { withContext(Dispatchers.IO) { save(transform = transform) } }
+        writes.withLock { withContext(Dispatchers.IO) { save(transform = transform).also { if (it) onUserEdit() } } }
     suspend fun reset(): Boolean = writes.withLock {
-        withContext(Dispatchers.IO) { save(reset = true) { NotificationConfiguration(setup = it.setup, paused = true) } }
+        withContext(Dispatchers.IO) { save(reset = true) { NotificationConfiguration(setup = it.setup, paused = true) }.also { if (it) onUserEdit() } }
     }
 
     /** Holds ordinary preference edits until the complete backup/restore operation finishes. */
@@ -95,6 +104,16 @@ object NotificationPreferences {
             check(save(reset = true) { value.toConfiguration(System.currentTimeMillis()) }) {
                 "Could not persist restored notification settings"
             }
+        }
+
+        fun applySynced(value: NotificationSettingsBackup) {
+            value.validate()
+            check(save { previous ->
+                val next = value.toConfiguration(System.currentTimeMillis())
+                next.copy(setup = previous.setup, paused = previous.paused,
+                    historySince = if (previous.historyEnabled && next.historyEnabled) previous.historySince
+                        else next.historySince)
+            })
         }
 
         fun rollback(raw: String) {

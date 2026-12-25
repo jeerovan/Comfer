@@ -17,6 +17,8 @@
     <string name="close">Bağla</string>
     <string name="applications">Tətbiqlər</string>
     <string name="contacts">Kontaktlar</string>
+    <string name="contacts_empty">Kontakt yoxdur</string>
+    <string name="contacts_unavailable">Kontaktlar əlçatan deyil</string>
     <string name="search">Axtarış</string>
 
     <string name="requires_contact_permission">
@@ -318,6 +320,7 @@
     <string name="show_hide_status_bar">Vəziyyət panelini göstər/gizlət</string>
     <string name="more_from_jeerovan">Jeerovan-dan daha çox tətbiq</string>
     <string name="parcel_party_subtitle">Tapmacaları sevirsiniz?</string>
+    <string name="panic_rush_subtitle">Bir təkər üzərində tarazlığını saxlaya bilərsən?</string>
     <string name="fife_subtitle">Şifrələnmiş Bulud Yaddaşı</string>
     <string name="scroll_speed">Sürüşdürmə sürəti</string>
     <string name="title_glass_effect">Şüşə effekti</string>

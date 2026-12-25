@@ -6,6 +6,7 @@ import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathOperation
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.copy
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import kotlin.math.PI
@@ -19,19 +20,26 @@ import kotlin.math.sin
  * @param petalCount The number of petals the flower should have. Defaults to 4.
  * @param angle The rotation of the flower shape in degrees. Defaults to 0f.
  */
-class FlowerShape(private val petalCount: Int = 4, private val angle: Float = 0f) : Shape {
+class FlowerShape(private val petalCount: Int = 4, angle: Float = 0f) : Shape {
+    private val angleInRadians = (angle * PI / 180f).toFloat()
+
+    // Visible drawer icons share a shape and pixel size. Keep just the most recent
+    // union for this shape. Neither layout direction nor density enters the geometry.
+    private class Template(val size: Size, val path: Path)
+    @Volatile private var lastTemplate: Template? = null
+
     override fun createOutline(
         size: Size,
         layoutDirection: LayoutDirection,
         density: Density
     ): Outline {
-        // Convert the angle from degrees to radians for trigonometric functions
-        val angleInRadians = (angle * PI / 180f).toFloat()
-
-        // Create the path for the flower's petals, applying the rotation
-        val petalsPath = createPetalsPath(size, petalCount, angleInRadians)
-
-        return Outline.Generic(petalsPath)
+        val path = lastTemplate?.takeIf { it.size == size }?.path
+            ?: createPetalsPath(size, petalCount, angleInRadians).also {
+                lastTemplate = Template(size, it)
+            }
+        // Outline.Generic exposes a mutable path. Keep the template private and
+        // preserve its fill rule when copying the contours.
+        return Outline.Generic(path.copy().apply { fillType = path.fillType })
     }
 }
 

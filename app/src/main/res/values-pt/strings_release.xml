@@ -343,4 +343,9 @@
     <string name="guide_last_refresh_label">Última atualização bem-sucedida</string>
     <string name="weather_enable_location">Ativar localização</string>
     <string name="weather_location_unavailable">Localização indisponível</string>
+    <string name="notification_access_prompt_title">Não perca nenhuma notificação</string>
+    <string name="notification_access_prompt_body">Permita que o Comfer leia suas notificações para vê-las na tela inicial, conferir os selos dos apps e gerenciar as notificações na caixa de entrada. Nas configurações do Android, selecione Comfer e ative o acesso às notificações.</string>
+    <string name="notification_access_enable">Ativar acesso</string>
+    <string name="notification_access_later">Talvez mais tarde</string>
+    <string name="weather_setup_body">Veja a temperatura atual na tela inicial. O Comfer usa sua localização aproximada para obter dados do clima local do Open-Meteo.</string>
 </resources>

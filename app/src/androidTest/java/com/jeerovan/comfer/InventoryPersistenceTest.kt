@@ -125,6 +125,34 @@ class InventoryPersistenceTest {
         }
     }
 
+    @Test fun homeRebuildsItsInventoryWithoutReplacingSavedPlacements() = runBlocking {
+        openHome { }
+        val saved = rows()
+        val folder = FolderData("folder_layout_inventory_test", "Inventory test", emptyList())
+        check(folder.id !in AppInfoManager.getFolders(context))
+        val savedLayout = PreferenceManager.getQuickAppsLayout(context)
+        try {
+            AppInfoManager.saveFolders(context, mapOf(folder.id to folder))
+            val primary = listOf(folder.id)
+            AppInfoManager.saveAppPackageLists(context, mapOf("quick" to emptyList(), "primary" to primary))
+            PreferenceManager.setQuickAppsLayout(context, "linear")
+            for (emptyRow in listOf(false, true)) {
+                if (emptyRow) AppInfoManager.saveAppPackageNames(context, "all_apps", emptyList())
+                else ComferDatabase.get(context).appListDao().delete("all_apps")
+                openHome { }
+                assertEquals("Home filled an intentionally empty Quick list", emptyList<String>(),
+                    AppInfoManager.getAppPackageNames(context, "quick"))
+                assertEquals(primary, AppInfoManager.getAppPackageNames(context, "primary"))
+                assertEquals("linear", PreferenceManager.getQuickAppsLayout(context))
+                assertTrue(AppInfoManager.getAppPackageNames(context, "all_apps").orEmpty().isNotEmpty())
+            }
+        } finally {
+            AppInfoManager.deleteFolder(context, folder.id)
+            saved.forEach { (name, row) -> ComferRepository.saveAppList(context, name, row.second) }
+            PreferenceManager.setQuickAppsLayout(context, savedLayout)
+        }
+    }
+
     @Test fun interruptedListBatchCanBeRetriedWithoutPartialPlacement() = runBlocking {
         val dao = ComferDatabase.get(context).appListDao()
         val changes = linkedMapOf("r23_fixture_first" to listOf("first"), "r23_fixture_last" to listOf("last"))

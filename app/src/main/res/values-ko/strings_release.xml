@@ -343,4 +343,9 @@
     <string name="guide_last_refresh_label">마지막 성공적인 새로 고침</string>
     <string name="weather_enable_location">위치 켜기</string>
     <string name="weather_location_unavailable">위치를 확인할 수 없음</string>
+    <string name="notification_access_prompt_title">알림을 놓치지 마세요</string>
+    <string name="notification_access_prompt_body">Comfer가 알림을 읽도록 허용하면 홈 화면에서 알림과 앱 배지를 확인하고 받은편지함에서 알림을 관리할 수 있습니다. Android 설정에서 Comfer를 선택하고 알림 접근을 허용하세요.</string>
+    <string name="notification_access_enable">접근 허용</string>
+    <string name="notification_access_later">나중에</string>
+    <string name="weather_setup_body">홈 화면에서 현재 기온을 확인하세요. Comfer는 대략적인 위치를 사용하여 Open-Meteo에서 지역 날씨를 가져옵니다.</string>
 </resources>

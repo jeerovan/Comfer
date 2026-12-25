@@ -1,5 +1,7 @@
 package com.jeerovan.comfer
 
+import android.graphics.drawable.ColorDrawable
+import android.os.DeadObjectException
 import android.view.SoundEffectConstants
 import android.view.View
 import android.view.ViewGroup
@@ -32,6 +34,24 @@ class SearchIconSoundTest {
     private var clicks = 0
     private val sounds = mutableListOf<Int>()
 
+    @Test fun unavailableAudioServiceDoesNotCancelFolderTapOrNextTap() {
+        val folder = AppInfo(null, ColorDrawable(android.graphics.Color.BLUE), "Test folder",
+            1f, "folder_test", null, null, null)
+        val opened = mutableListOf<String>()
+        withIcon(failFirstSound = true, content = {
+            AppIcon(folder, emptyList(), CircleShape, iconSize = 48.dp,
+                onTappingFolder = { opened += it })
+        }) {
+            repeat(2) { index ->
+                compose.onNodeWithContentDescription(folder.label).assertIsDisplayed().performTouchInput { click() }
+                compose.runOnIdle {
+                    assertEquals(List(index + 1) { folder.packageName }, opened)
+                    assertEquals(List(index + 1) { SoundEffectConstants.CLICK }, sounds)
+                }
+            }
+        }
+    }
+
     @Test fun tapsPlayOneSoundAndInvokeOneActionForSearchAndFolderClose() = withIcon {
         var expected = 0
         for (isFolder in listOf(false, true)) {
@@ -59,7 +79,11 @@ class SearchIconSoundTest {
             List(expected) { SoundEffectConstants.CLICK }, sounds)
     }
 
-    private fun withIcon(assertions: () -> Unit) {
+    private fun withIcon(
+        failFirstSound: Boolean = false,
+        content: (@androidx.compose.runtime.Composable () -> Unit)? = null,
+        assertions: () -> Unit,
+    ) {
         ActivityScenario.launch(GuideActivity::class.java).use { scenario ->
             scenario.onActivity { activity ->
                 check(activity.packageName.endsWith(".notificationtest")) {
@@ -73,6 +97,7 @@ class SearchIconSoundTest {
                         object : View(activity) {
                             override fun playSoundEffect(effect: Int) {
                                 sounds += effect
+                                if (failFirstSound && sounds.size == 1) throw RuntimeException(DeadObjectException())
                                 hostView.playSoundEffect(effect)
                             }
                         }
@@ -97,7 +122,7 @@ class SearchIconSoundTest {
                         MaterialTheme {
                             Box(Modifier.fillMaxSize(),
                                 contentAlignment = Alignment.Center) {
-                                SearchIcon(
+                                if (content != null) content() else SearchIcon(
                                     48.dp, CircleShape, { clicks++ }, false, null, false,
                                     isFolderActive = folderActive.value,
                                 )
@@ -107,7 +132,7 @@ class SearchIconSoundTest {
                 }
             }
             compose.waitForIdle()
-            compose.onNodeWithTag("home-search-button").assertIsDisplayed()
+            if (content == null) compose.onNodeWithTag("home-search-button").assertIsDisplayed()
             assertions()
         }
     }

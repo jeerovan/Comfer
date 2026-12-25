@@ -18,9 +18,9 @@ class NotificationHistoryStoreTest {
         val title = "History integration ${UUID.randomUUID()}"
         val manager = context.getSystemService(android.app.NotificationManager::class.java)
         val openAction = "${context.packageName}.HISTORY_OPEN_TEST"
-        var launched = false
+        val launches = java.util.concurrent.atomic.AtomicInteger()
         val receiver = object : android.content.BroadcastReceiver() {
-            override fun onReceive(context: android.content.Context?, intent: android.content.Intent?) { launched = true }
+            override fun onReceive(context: android.content.Context?, intent: android.content.Intent?) { launches.incrementAndGet() }
         }
         androidx.core.content.ContextCompat.registerReceiver(context, receiver, android.content.IntentFilter(openAction), androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
         val openIntent = android.app.PendingIntent.getBroadcast(context, 551701, android.content.Intent(openAction).setPackage(context.packageName), android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE)
@@ -57,7 +57,7 @@ class NotificationHistoryStoreTest {
             repeat(100) { if (MyNotificationListenerService.snapshot.value.items.any { it.title == title }) kotlinx.coroutines.delay(100) }
             assertFalse(MyNotificationListenerService.snapshot.value.items.any { it.title == title })
             val saved = NotificationHistory.records.value.first { it.title == title }
-            assertTrue(launched)
+            assertEquals("Open must dispatch exactly once", 1, launches.get())
             assertTrue(savedNotificationsMatching(NotificationHistory.records.value, "", MyNotificationListenerService.snapshot.value.items).any { it.id == saved.id })
 
             manager.notify(551702, builder.setContentTitle("$title rule existing").build())

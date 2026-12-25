@@ -202,7 +202,11 @@ class NewNoteEnvelopeTest {
         assertNotEquals(note.id, first.getString("id"))
         assertNotEquals(first.getJSONObject("envelope").getString("ciphertext"),
             second.getJSONObject("envelope").getString("ciphertext"))
-        assertThrows(IllegalArgumentException::class.java) { freeze(note.copy(protected = true)) }
+        // A caller that has already opened a protected source sends ordinary note content.
+        // The recipient applies its own local viewing policy.
+        val fromProtected = freeze(note.copy(protected = true))
+        assertEquals(note, EnrollmentCrypto.openPlainNote(scope, fromProtected.getString("id"), op, 0,
+            fromProtected.getJSONObject("envelope"), ByteArray(32) { it.toByte() }, ByteArray(32) { (32 + it).toByte() }))
         assertThrows(IllegalArgumentException::class.java) { freeze(note.copy(content = NoteContent(checklist = true))) }
         System.getenv("COMFER_SYNTHETIC_NOTE_VECTOR")?.let { path ->
             val member = JSONObject().put("action", "put").put("kind", "note").put("id", first.getString("id"))

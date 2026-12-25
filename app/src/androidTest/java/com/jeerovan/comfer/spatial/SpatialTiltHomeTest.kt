@@ -19,14 +19,24 @@ import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 
-/** A disposable emulator with a saved 3D wallpaper. The Home activity constructs its real sensor session. */
+/** Exercise the real Home sensor session with a synthetic scene in the isolated app. */
 class SpatialTiltHomeTest {
     @Test fun savedSceneDisplaysAndReleasesAndReacquiresItsSensorOnHomeResume() {
         val args = InstrumentationRegistry.getArguments()
+        assumeTrue(args.getString("disposableTilt") == "true" && Build.HARDWARE in setOf("ranchu", "goldfish"))
+        verifyHomeResume(testReducedMotion = true)
+    }
+
+    @Test fun savedSceneResumesWithDeviceAnimationSettingsUnchanged() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("physicalTiltHome") == "true")
+        verifyHomeResume(testReducedMotion = false)
+    }
+
+    private fun verifyHomeResume(testReducedMotion: Boolean) {
+        val args = InstrumentationRegistry.getArguments()
         val inst = InstrumentationRegistry.getInstrumentation()
         val context = inst.targetContext
-        assumeTrue(args.getString("disposableTilt") == "true" && Build.HARDWARE in setOf("ranchu", "goldfish") &&
-            context.packageName.endsWith(".notificationtest"))
+        assumeTrue(context.packageName.endsWith(".notificationtest"))
         val ui = inst.uiAutomation
         val uid = android.os.Process.myUid()
         fun shell(command: String) = ParcelFileDescriptor.AutoCloseInputStream(ui.executeShellCommand(command))
@@ -87,11 +97,19 @@ class SpatialTiltHomeTest {
         val wasSpatial = prefs.getBoolean(LOCAL_SPATIAL, false)
         val prefsToRestore = with(PreferenceManager) {
             listOf(AUTO_WALLPAPER, MONOCHROME, WALLPAPER_DIRECTORY, PREF_BACKGROUND_IMAGE,
-                KEY_IMAGE_DATA, KEY_WALLPAPER_MOTION, WALLPAPER_GLASS_TINT).associateWith { getString(context, it, null) }
+                KEY_IMAGE_DATA, KEY_WALLPAPER_MOTION, WALLPAPER_GLASS_TINT, WALLPAPER_WIDGET_BACKDROP,
+                WALLPAPER_LIGHT_BG, WALLPAPER_LIGHT_FG, WALLPAPER_DARK_BG, WALLPAPER_DARK_FG,
+                WALLPAPER_TEXT_FG, WALLPAPER_TEXT_BG).associateWith { getString(context, it, null) }
+        }
+        fun verifyReturn() {
+            shell("am start -W -a android.settings.SETTINGS")
+            waitFor("A stopped Home must release its tilt sensor") { !hasLease() }
+            shell("input keyevent KEYCODE_BACK")
+            waitFor("Home must restore its 3D wallpaper and sensor") { hasLease() && marker() != null }
         }
         val originalScale = shell("settings get global animator_duration_scale")
         try {
-            shell("settings put global animator_duration_scale 0")
+            if (testReducedMotion) shell("settings put global animator_duration_scale 0")
             with(PreferenceManager) {
                 setWallpaperDirectory(context, "content://com.android.externalstorage.documents/tree/primary%3APictures")
                 setBackgroundImagePath(context, source.path)
@@ -102,6 +120,17 @@ class SpatialTiltHomeTest {
             }
             check(prefs.edit().putBoolean(LOCAL_SPATIAL, true).commit())
             ActivityScenario.launch(MainActivity::class.java).use {
+                if (!testReducedMotion) {
+                    try {
+                        waitFor("Visible Home must display a depth scene and register tilt") { hasLease() && marker() != null }
+                        verifyReturn()
+                    } finally {
+                        // Stop continuous tilt draws before ActivityScenario waits for idle.
+                        check(prefs.edit().putBoolean(LOCAL_SPATIAL, false).commit())
+                    }
+                    waitFor("Disabling tilt on Home must release the sensor") { !hasLease() }
+                    return@use
+                }
                 try {
                     waitFor("Home displays the saved scene with reduced motion") { marker() != null }
                     assertFalse("Reduced motion keeps the sensor off", hasLease())
@@ -119,10 +148,7 @@ class SpatialTiltHomeTest {
                         waitFor("The edge must return to center during stillness") { marker()?.let { abs(it - center) <= 2 } == true }
                         Log.i("ComferTiltTest", "Wallpaper pixels center=$center shifted=$shifted")
                     }
-                    shell("am start -W -a android.settings.SETTINGS")
-                    waitFor("A stopped Home must release its tilt sensor") { !hasLease() }
-                    shell("input keyevent KEYCODE_BACK")
-                    waitFor("Home must restore its 3D wallpaper and sensor") { hasLease() && marker() != null }
+                    verifyReturn()
                 } finally {
                     // ActivityScenario.close waits for an idle looper, even for a continuously drawing Home.
                     shell("settings put global animator_duration_scale 0")
@@ -131,13 +157,16 @@ class SpatialTiltHomeTest {
             }
             waitFor("Closing Home must release its tilt sensor") { !hasLease() }
         } finally {
-            if (originalScale == "null") shell("settings delete global animator_duration_scale")
-            else shell("settings put global animator_duration_scale $originalScale")
+            if (testReducedMotion) {
+                if (originalScale == "null") shell("settings delete global animator_duration_scale")
+                else shell("settings put global animator_duration_scale $originalScale")
+            }
             prefs.edit().putBoolean(LOCAL_SPATIAL, wasSpatial).commit()
             prefsToRestore.forEach { (key, value) -> PreferenceManager.setString(context, key, value) }
             source.delete()
             scene.deleteRecursively()
             staging.deleteRecursively()
         }
+        assertEquals(originalScale, shell("settings get global animator_duration_scale"))
     }
 }

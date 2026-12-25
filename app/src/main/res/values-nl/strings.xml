@@ -16,6 +16,8 @@
     <string name="close">Sluiten</string>
     <string name="applications">Apps</string>
     <string name="contacts">Contacten</string>
+    <string name="contacts_empty">Geen contacten</string>
+    <string name="contacts_unavailable">Contacten niet beschikbaar</string>
     <string name="search">Zoeken</string>
 
     <string name="requires_contact_permission">
@@ -319,6 +321,7 @@
     <string name="show_hide_status_bar">Statusbalk tonen/verbergen</string>
     <string name="more_from_jeerovan">Meer apps van Jeerovan</string>
     <string name="parcel_party_subtitle">Houd je van puzzels?</string>
+    <string name="panic_rush_subtitle">Kun jij op één wiel balanceren?</string>
     <string name="fife_subtitle">Versleutelde cloudopslag</string>
     <string name="scroll_speed">Scrollsnelheid</string>
     <string name="title_glass_effect">Glaseffect</string>

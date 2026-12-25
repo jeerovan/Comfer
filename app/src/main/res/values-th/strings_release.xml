@@ -343,4 +343,9 @@
     <string name="guide_last_refresh_label">ปรับปรุงครั้งสุดท้ายสำเร็จแล้ว</string>
     <string name="weather_enable_location">เปิดตำแหน่ง</string>
     <string name="weather_location_unavailable">ไม่พบตำแหน่ง</string>
+    <string name="notification_access_prompt_title">ไม่พลาดทุกการแจ้งเตือน</string>
+    <string name="notification_access_prompt_body">อนุญาตให้ Comfer อ่านการแจ้งเตือน เพื่อดูการแจ้งเตือนและป้ายกำกับไอคอนแอปบนหน้าจอหลัก รวมถึงจัดการการแจ้งเตือนในกล่องจดหมาย เลือก Comfer ในการตั้งค่า Android แล้วเปิดสิทธิ์เข้าถึงการแจ้งเตือน</string>
+    <string name="notification_access_enable">เปิดสิทธิ์เข้าถึง</string>
+    <string name="notification_access_later">ไว้ทีหลัง</string>
+    <string name="weather_setup_body">ดูอุณหภูมิปัจจุบันบนหน้าจอหลัก Comfer ใช้ตำแหน่งโดยประมาณของคุณเพื่อรับข้อมูลสภาพอากาศในพื้นที่จาก Open-Meteo</string>
 </resources>

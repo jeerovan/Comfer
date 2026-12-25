@@ -25,6 +25,14 @@ import kotlinx.serialization.Serializable
 
 internal fun Note.supportsPlainSync(): Boolean = content.images.isEmpty() && content.marks.isEmpty() && supportsPhotoOrPlainSync()
 
-internal fun Note.supportsPhotoOrPlainSync(): Boolean =
-    !protected && !archived && (deletedAt == null || deletedAt in 0L..8640000000000000L) && notebook == Note.INBOX && tags.isEmpty() &&
+internal fun Note.supportsPhotoOrPlainSync(): Boolean = !protected && hasSupportedSyncContent()
+
+// Viewing protection belongs to local storage. The wire codec sees content only
+// after the caller has obtained it through an authorized read.
+internal fun Note.hasSupportedSyncContent(): Boolean =
+    !archived && (deletedAt == null || deletedAt in 0L..8640000000000000L) &&
+    (notebook == Note.INBOX || canonicalNoteId(notebook)) && tags.all(::canonicalNoteId) &&
     !content.checklist && content.items.isEmpty()
+
+internal fun NoteEdit.laterThan(other:NoteEdit):Boolean =
+    utcMicros > other.utcMicros || (utcMicros == other.utcMicros && id > other.id)

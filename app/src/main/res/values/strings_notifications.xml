@@ -1,4 +1,8 @@
 <resources>
+    <string name="notification_access_prompt_title">Never miss a notification</string>
+    <string name="notification_access_prompt_body">Allow Comfer to read your notifications so you can see them on Home, check app badges and manage notifications in your Inbox. Choose Comfer in Android settings and turn on notification access.</string>
+    <string name="notification_access_enable">Enable access</string>
+    <string name="notification_access_later">Maybe later</string>
     <string name="notification_inbox">Notification inbox</string>
     <string name="notification_empty">No notifications to view</string>
     <string name="notification_access_needed">Notification access needed</string>
@@ -108,4 +112,5 @@
     <string name="notification_saved_swipe_hint">Swipe a saved copy to delete it from local history. Android notifications are unchanged.</string>
     <string name="notification_saved_empty">No saved notifications match</string>
     <string name="notification_saved_dismiss">Delete saved notification</string>
+    <string name="weather_setup_body">See the current temperature on Home. Comfer uses your approximate location to get local weather from Open-Meteo.</string>
 </resources>

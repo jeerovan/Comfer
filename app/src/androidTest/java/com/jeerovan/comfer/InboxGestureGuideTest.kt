@@ -20,8 +20,8 @@ import org.junit.Test
 class InboxGestureGuideTest {
     @get:Rule val compose = createComposeRule()
 
-    @Test fun guideExpiresAfterFiveSecondsWithoutAnyGestureAndAdvancesSequence() {
-        var completed by mutableStateOf(HomeGuideStep.entries.toSet() - HomeGuideStep.INBOX - HomeGuideStep.CLOCK_TAP)
+    @Test fun guideExpiresAfterFiveSecondsWithoutAnyGestureAndEndsSequence() {
+        var completed by mutableStateOf(HomeGuideStep.entries.toSet() - HomeGuideStep.INBOX)
         var dismissals = 0
         compose.mainClock.autoAdvance = false
         compose.setContent {
@@ -37,7 +37,7 @@ class InboxGestureGuideTest {
         compose.onNodeWithTag("home-inbox-guide").assertDoesNotExist()
         compose.runOnIdle {
             assertEquals(1, dismissals)
-            assertEquals(HomeGuideStep.CLOCK_TAP, nextHomeGuideStep(completed, true))
+            assertNull(nextHomeGuideStep(completed, true))
         }
         compose.mainClock.advanceTimeBy(30_000)
         compose.runOnIdle { assertEquals(1, dismissals) }
@@ -130,6 +130,8 @@ class InboxGestureGuideTest {
         }
         compose.onNodeWithTag("home-inbox-guide").assertDoesNotExist()
         compose.runOnIdle { completed = completed + HomeGuideStep.RECENTS }
+        compose.onNodeWithTag("home-inbox-guide").assertDoesNotExist()
+        compose.runOnIdle { completed = completed + HomeGuideStep.CLOCK_TAP + HomeGuideStep.CLOCK_LONG_PRESS }
         compose.onNodeWithTag("home-inbox-guide").assertIsDisplayed()
         val hint = compose.onNodeWithTag("home-inbox-guide").fetchSemanticsNode().boundsInRoot
         val density = hint.width / 48f

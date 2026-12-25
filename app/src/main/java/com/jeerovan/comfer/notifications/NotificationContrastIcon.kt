@@ -15,25 +15,32 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.jeerovan.comfer.GlassTextColors
+import com.jeerovan.comfer.contrastingTitleColor
+import com.jeerovan.comfer.WidgetGlassFinish
 
 internal fun notificationIconShadowColor(color: Color) =
     if (color.luminance() > .45f) Color.Black.copy(alpha = .85f) else Color.White.copy(alpha = .85f)
 
 /** Bake a silhouette shadow once per icon/color/size, including on pre-Android-12 devices. */
 @Composable
-internal fun NotificationContrastIcon(painter: Painter, iconSize: Dp, color: Color, glass: Boolean = false) {
+internal fun NotificationContrastIcon(
+    painter: Painter, iconSize: Dp, color: Color, glass: Boolean = false, backdrop: Color? = null,
+) {
     val density = LocalDensity.current
     val direction = LocalLayoutDirection.current
-    val bitmap = remember(painter, iconSize, color, density, direction, glass) {
-        renderNotificationContrastIcon(painter, iconSize, color, density, direction, glass).asImageBitmap()
+    val bitmap = remember(painter, iconSize, color, density, direction, glass, backdrop) {
+        renderNotificationContrastIcon(painter, iconSize, color, density, direction, glass, backdrop).asImageBitmap()
     }
 
     Image(bitmap, contentDescription = null, modifier = Modifier.size(iconSize + 8.dp))
 }
 
-internal fun renderNotificationContrastIcon(painter: Painter, iconSize: Dp, color: Color,
+internal fun renderNotificationContrastIcon(
+    painter: Painter, iconSize: Dp, color: Color,
     density: androidx.compose.ui.unit.Density, direction: androidx.compose.ui.unit.LayoutDirection,
-    glass: Boolean = false): Bitmap {
+    glass: Boolean = false, backdrop: Color? = null,
+): Bitmap {
     val size = with(density) { iconSize.roundToPx() }.coerceAtLeast(1)
     val padding = with(density) { 4.dp.roundToPx() }.coerceAtLeast(1)
     val icon = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
@@ -57,15 +64,21 @@ internal fun renderNotificationContrastIcon(painter: Painter, iconSize: Dp, colo
     )
     val result = Bitmap.createBitmap(size + padding * 2, size + padding * 2, Bitmap.Config.ARGB_8888)
     val offset = IntArray(2)
+    // A multicolour logo can be almost the same colour as the sky. Separate
+    // its silhouette from the photo without painting over any of its detail.
+    val outline = if (!tintable && backdrop != null) contrastingTitleColor(backdrop)
+        else notificationIconShadowColor(color)
     val shadow = icon.extractAlpha(Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        maskFilter = android.graphics.BlurMaskFilter(1.5f * density.density, android.graphics.BlurMaskFilter.Blur.NORMAL)
+        val radius = if (backdrop == null) 1.5f else 1f
+        maskFilter = android.graphics.BlurMaskFilter(radius * density.density, android.graphics.BlurMaskFilter.Blur.NORMAL)
     }, offset)
     val canvas = android.graphics.Canvas(result)
     canvas.drawBitmap(shadow, padding + offset[0].toFloat(), padding + offset[1] + .75f * density.density,
-        Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = notificationIconShadowColor(color).toArgb() })
+        Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = outline.toArgb() })
     if (glass && tintable) {
         // Shade only the cached glyph; its alpha already includes user opacity.
-        val stops = com.jeerovan.comfer.widgetGlassStops(color.copy(alpha = 1f))
+        val opaque = color.copy(alpha = 1f)
+        val stops = GlassTextColors(opaque, backdrop, WidgetGlassFinish.Symbol).fill
         android.graphics.Canvas(icon).drawRect(0f, 0f, size.toFloat(), size.toFloat(),
             Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 shader = android.graphics.LinearGradient(0f, 0f, 0f, size.toFloat(),
@@ -84,11 +97,19 @@ internal fun renderNotificationContrastIcon(painter: Painter, iconSize: Dp, colo
 private fun Bitmap.hasSingleVisibleColor(): Boolean {
     val pixels = IntArray(width * height)
     getPixels(pixels, 0, width, 0, 0, width, height)
-    var firstRgb: Int? = null
+    // Skia rounding at antialiased and overlapping edges can move each
+    // premultiplied channel by one unit, even inside an opaque glyph.
+    val opaque = pixels.firstOrNull { it ushr 24 == 255 }
+    val reference = opaque ?: pixels.firstOrNull { it ushr 24 != 0 } ?: return true
     for (pixel in pixels) {
-        if (pixel ushr 24 == 0) continue
-        val rgb = pixel and 0x00ffffff
-        if (firstRgb == null) firstRgb = rgb else if (rgb != firstRgb) return false
+        val alpha = pixel ushr 24
+        if (alpha == 0 || ((pixel xor reference) and 0xffffff) == 0) continue
+        if (opaque == null) return false
+        for (shift in 0..16 step 8) {
+            val channel = ((pixel ushr shift) and 255) * alpha
+            val expected = ((reference ushr shift) and 255) * alpha
+            if (kotlin.math.abs((channel + 127) / 255 - (expected + 127) / 255) > 1) return false
+        }
     }
     return true
 }

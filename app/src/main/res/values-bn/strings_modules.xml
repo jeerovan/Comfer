@@ -461,4 +461,6 @@
     <string name="tasks_reorder_hint">একটি কাজ ধরে রাখুন, তারপর পুনরায় ক্রমবিন্যাস করতে এটি টেনে আনুন।</string>
     <string name="tasks_list_hint">তালিকার নাম পরিবর্তন বা মুছে ফেলার জন্য কাজের তালিকার নামটি ট্যাপ করুন।</string>
     <string name="module_purple">বেগুনি</string>
+    <string name="tasks_open_failed">টাস্ক খোলা যায়নি। ফোন আনলক করে খালি জায়গা আছে কি না দেখুন। আপনার সংরক্ষিত কাজগুলো রিসেট করা হয়নি।</string>
+    <string name="tasks_component_unavailable">কাজের জন্য প্রয়োজনীয় একটি উপাদান পাওয়া যাচ্ছে না। Google Play-তে Comfer-এর আপডেট আছে কি না দেখুন। অ্যাপের ডেটা মুছবেন না।</string>
 </resources>

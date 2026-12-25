@@ -461,4 +461,6 @@
     <string name="tasks_reorder_hint">Bir işi sakla, soňra ony täzeden tertiplemek üçin süýşdir.</string>
     <string name="tasks_list_hint">Adyny ewez etmek ýa-da pozmak üçin iş listiniň adyny bas.</string>
     <string name="module_purple">Melewşe</string>
+    <string name="tasks_open_failed">Ýumuşlary açyp bolmady. Telefonyň gulpuny açyň we boş ýeri barlaň. Saklanan ýumuşlar täzeden sazlanmady.</string>
+    <string name="tasks_component_unavailable">Ýumuşlar üçin zerur bolan bir bölek elýeterli däl. Google Play-de Comfer üçin täzelenmäniň bardygyny barlaň. Programmanyň maglumatlaryny pozmaň.</string>
 </resources>

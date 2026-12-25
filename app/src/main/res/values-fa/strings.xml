@@ -17,6 +17,8 @@
     <string name="close">بستن</string>
     <string name="applications">برنامه‌ها</string>
     <string name="contacts">مخاطبین</string>
+    <string name="contacts_empty">مخاطبی وجود ندارد</string>
+    <string name="contacts_unavailable">مخاطبین در دسترس نیستند</string>
     <string name="search">جستجو</string>
 
     <string name="requires_contact_permission">
@@ -317,6 +319,7 @@
     <string name="show_hide_status_bar">نمایش/مخفی کردن نوار وضعیت</string>
     <string name="more_from_jeerovan">برنامه‌های بیشتر از Jeerovan</string>
     <string name="parcel_party_subtitle">آیا معما دوست دارید؟</string>
+    <string name="panic_rush_subtitle">می‌توانی روی یک چرخ تعادل خود را حفظ کنی؟</string>
     <string name="fife_subtitle">فضای ذخیره‌سازی ابری رمزگذاری‌شده</string>
     <string name="scroll_speed">سرعت پیمایش</string>
     <string name="title_glass_effect">جلوه شیشه‌ای</string>

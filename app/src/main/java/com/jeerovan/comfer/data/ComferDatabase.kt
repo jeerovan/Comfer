@@ -14,9 +14,10 @@ internal const val COMFER_DATABASE_NAME = "comfer.db"
         AppFolderEntity::class,
         WidgetPlacementEntity::class,
         ImageDataEntity::class,
-        SettingEntity::class
+        SettingEntity::class,
+        LauncherPlacementEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = true
 )
 @TypeConverters(Converters::class)
@@ -25,9 +26,18 @@ abstract class ComferDatabase : RoomDatabase() {
     abstract fun appFolderDao(): AppFolderDao
     abstract fun widgetPlacementDao(): WidgetPlacementDao
     abstract fun imageDataDao(): ImageDataDao
+    abstract fun placementDao(): LauncherPlacementDao
     abstract fun settingDao(): SettingDao
 
     companion object {
+        val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("""CREATE TABLE IF NOT EXISTS launcher_placement (
+                    singleton INTEGER NOT NULL PRIMARY KEY, scope TEXT NOT NULL,
+                    revision TEXT NOT NULL, placementJson TEXT NOT NULL, edit TEXT)""")
+            }
+        }
+
         @Volatile
         private var instance: ComferDatabase? = null
 
@@ -41,7 +51,7 @@ abstract class ComferDatabase : RoomDatabase() {
                     context.applicationContext,
                     ComferDatabase::class.java,
                     COMFER_DATABASE_NAME
-                ).build().also { instance = it }
+                ).addMigrations(MIGRATION_1_2).build().also { instance = it }
             }
     }
 }

@@ -343,4 +343,9 @@
     <string name="backup_error_access">L\'accès a été refusé. Sélectionnez à nouveau le fichier ou le dossier et autorisez l\'accès.</string>
     <string name="weather_enable_location">Activer la localisation</string>
     <string name="weather_location_unavailable">Position indisponible</string>
+    <string name="notification_access_prompt_title">Ne manquez aucune notification</string>
+    <string name="notification_access_prompt_body">Autorisez Comfer à lire vos notifications pour les voir sur l’écran d’accueil, afficher les badges des applications et les gérer dans votre boîte de réception. Dans les paramètres Android, choisissez Comfer et activez l’accès aux notifications.</string>
+    <string name="notification_access_enable">Activer l’accès</string>
+    <string name="notification_access_later">Peut-être plus tard</string>
+    <string name="weather_setup_body">Consultez la température actuelle sur l’écran d’accueil. Comfer utilise votre position approximative pour obtenir la météo locale auprès d’Open-Meteo.</string>
 </resources>

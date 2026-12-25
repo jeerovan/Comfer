@@ -461,4 +461,6 @@
     <string name="tasks_reorder_hint">タスクを押し続けて、ドラッグして順序を変更します。</string>
     <string name="tasks_list_hint">タスクリストの名前をタップして名前を変更または削除します。</string>
     <string name="module_purple">紫</string>
+    <string name="tasks_open_failed">タスクを開けませんでした。スマートフォンのロックを解除し、空き容量を確認してください。保存済みのタスクはリセットされていません。</string>
+    <string name="tasks_component_unavailable">タスクに必要なコンポーネントを利用できません。Google Play で Comfer のアップデートをご確認ください。アプリのデータは消去しないでください。</string>
 </resources>

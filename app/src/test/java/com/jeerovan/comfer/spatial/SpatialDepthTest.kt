@@ -19,14 +19,16 @@ class SpatialDepthTest {
             val mesh = depth.mesh(near)
             for ((w, h) in listOf(400f to 900f, 900f to 400f, 600f to 600f)) {
                 for (x in listOf(-1f, 1f)) for (y in listOf(-1f, 1f)) {
-                    val v = mesh.project(w, h, 2048, 1536, x, y, x * 0.08f, y * 0.08f)
-                    fun area(a: Int, b: Int, c: Int) =
-                        (v[2*b]-v[2*a])*(v[2*c+1]-v[2*a+1]) - (v[2*b+1]-v[2*a+1])*(v[2*c]-v[2*a])
-                    for (row in 0 until mesh.rows) for (col in 0 until mesh.columns) {
-                        val a = row * (mesh.columns + 1) + col
-                        val d = a + mesh.columns + 1
-                        assertTrue(area(a, a+1, d) > 0)
-                        assertTrue(area(a+1, d+1, d) > 0)
+                    for (orbit in listOf(null, x * 0.08f to y * 0.08f)) {
+                        val v = mesh.project(w, h, 2048, 1536, x, y, orbit)
+                        fun area(a: Int, b: Int, c: Int) =
+                            (v[2*b]-v[2*a])*(v[2*c+1]-v[2*a+1]) - (v[2*b+1]-v[2*a+1])*(v[2*c]-v[2*a])
+                        for (row in 0 until mesh.rows) for (col in 0 until mesh.columns) {
+                            val a = row * (mesh.columns + 1) + col
+                            val d = a + mesh.columns + 1
+                            assertTrue(area(a, a+1, d) > 0)
+                            assertTrue(area(a+1, d+1, d) > 0)
+                        }
                     }
                 }
             }

@@ -29,6 +29,13 @@ internal suspend fun JournalStore.receivePut(
         val change = rows.localChange(id)
         check(change == null || change.revision == original.revision) { "Journal source changed" }
         val source = JournalCloudRevision(original, change)
+        // Another device can create the same ID after our bootstrap. Reconcile the
+        // live source in this checkpoint before retiring its superseded upload.
+        val pending = rows.mergeCapture(scope, id)
+        if (pending?.originalId == id) {
+            rows.finishMerge(scope, id)
+            dao.removeDraft("merge:$id")
+        }
         if (matchesJournal(source, document, photo)) {
             rows.link(JournalSyncLink(scope, id, revision, original.revision))
             return

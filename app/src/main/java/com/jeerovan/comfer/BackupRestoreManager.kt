@@ -179,7 +179,7 @@ object BackupRestoreManager {
            JournalDatabase.get(context).withTransaction {
             NotesDatabase.get(context).withTransaction {
             val settings = PreferenceManager.snapshotForBackup()
-            val room = ComferRepository.snapshot(context).toBackupData()
+            val room = ComferRepository.snapshot(context).toBackupData(legacyExport = true)
             if (JournalProtection.requiresAuthentication(context)) {
                 JournalProtection.requireAuthorization()
                 require(!journalPassword.isNullOrEmpty()) { "Protected Journals require an export password" }
@@ -589,8 +589,7 @@ object BackupRestoreManager {
     }
 
     internal fun isAutomaticWallpaperEnabled(settings: Map<String, String>): Boolean =
-        settings[PreferenceManager.BATTERY_SAVER_MODE]?.toBooleanStrictOrNull() != true &&
-            (settings[PreferenceManager.AUTO_WALLPAPER]?.toBooleanStrictOrNull() ?: false)
+        settings.useAutomaticWallpapers()
 
     private fun validatePackageList(json: String, label: String) {
         val packages = try {
@@ -739,11 +738,16 @@ object BackupRestoreManager {
         File(context.filesDir, RESTORE_JOURNAL_FILE)
 }
 
-private fun RoomDataSnapshot.toBackupData() = BackupRoomData(
+private fun RoomDataSnapshot.toBackupData(legacyExport: Boolean = false) = BackupRoomData(
     appLists = appLists.map { BackupAppList(it.id, it.packagesJson) },
     folders = folders.map { BackupFolder(it.id, it.title, it.packagesJson) },
     widgetPlacements = widgetPlacements.map {
-        BackupWidgetPlacement(it.slot, it.widgetsJson)
+        // Legacy archives carry bound local IDs only. Keep the undo snapshot lossless.
+        val data = if (legacyExport) {
+            val rows = Json.decodeFromString<List<PersistableBoundWidget>>(it.widgetsJson)
+            Json.encodeToString(rows.filterNot { row -> row.pending }.map { row -> row.copy(portableId = null) })
+        } else it.widgetsJson
+        BackupWidgetPlacement(it.slot, data)
     },
     imageData = imageData.map {
         BackupImageData(it.id, it.isTemp, it.imageAvailable, it.json)

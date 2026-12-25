@@ -11,6 +11,30 @@ import org.junit.Test
 import java.util.UUID
 
 class FirstNotesMergeTest {
+    @Test fun replacementRestartsDiscoveryWithoutDroppingMergeSafety() = runBlocking<Unit> {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "replacement-${UUID.randomUUID()}.db"
+        fun open() = Room.databaseBuilder(context, NotesDatabase::class.java, name).build()
+        var db = open()
+        try {
+            val store = NotesStore(db, NotesStorageTest.TestCipher())
+            val row = NoteMergeRow("scope","old",byteArrayOf(1),byteArrayOf(2),"last",true)
+            store.dao.startMerge(row)
+            assertEquals(0,store.dao.replaceMergeDevice("other","old","new"))
+            assertEquals(1,store.dao.replaceMergeDevice("scope","old","new"))
+            db.close()
+            db = open()
+            val after = NotesStore(db, NotesStorageTest.TestCipher())
+            assertEquals(0,after.dao.replaceMergeDevice("scope","old","late"))
+            val current = requireNotNull(after.dao.mergeState(row.scope))
+            assertEquals("new",current.device)
+            assertFalse(current.discoveryReady)
+            assertNull(current.discoveryCursor)
+            assertArrayEquals(row.safety,current.safety)
+            assertArrayEquals(row.members,current.members)
+        } finally { db.close(); context.deleteDatabase(name) }
+    }
+
     @Test fun newNotesLeadManualOrderAndEditsKeepTheirSlot() = runBlocking<Unit> {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val name = "manual-insert-${UUID.randomUUID()}.db"
@@ -234,7 +258,7 @@ class FirstNotesMergeTest {
         } finally { db.close() }
     }
 
-    @Test fun oversizedPlainNoteIsIdentifiedBeforeApproval() = runBlocking<Unit> {
+    @Test fun noteAtTheInlineLimitIsRetainedForDeferredPublication() = runBlocking<Unit> {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         val db=Room.inMemoryDatabaseBuilder(context,NotesDatabase::class.java).build()
         try {
@@ -242,12 +266,13 @@ class FirstNotesMergeTest {
             store.initialize()
             val original=store.commit(store.newDraft(NoteContent(text="a".repeat(256*1024))))
             store.finishDraft(original)
-            try {
-                store.mergeSource("scope")
-                fail("Workspace with an unpublishable note must pause before approval")
-            } catch (_:UnsupportedNotesMerge) {}
-            assertEquals(original.note,store.note(original.note.id))
-            assertFalse(store.dao.hasMerge())
+            val source = store.mergeSource("scope")
+            assertTrue(source.notes.isEmpty())
+            assertEquals(setOf(original.note.id), source.heldPhotos.keys)
+            store.acceptNoteMerge("scope", "device", source, emptyList(), emptySet())
+            store.verifyNoteMerge("scope", "device", emptyMap())
+            assertEquals(listOf(original.note.id), store.dao.newPublications("scope"))
+            assertTrue(store.note(original.note.id)?.content == original.note.content)
         } finally { db.close() }
     }
 
