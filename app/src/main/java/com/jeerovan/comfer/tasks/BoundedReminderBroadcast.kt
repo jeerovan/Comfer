@@ -3,6 +3,9 @@ package com.jeerovan.comfer.tasks
 import kotlinx.coroutines.*
 import java.util.concurrent.atomic.AtomicBoolean
 
+// Accept and persist receipts even when ordinary startup IO is saturated.
+private val receiptDispatcher = Dispatchers.IO.limitedParallelism(2)
+
 /** The deadline must not wait for a blocked Binder/file call to acknowledge cancellation. */
 internal fun launchReminderBroadcast(
     scope: CoroutineScope,
@@ -14,7 +17,7 @@ internal fun launchReminderBroadcast(
     val finished = AtomicBoolean()
     fun finishOnce() { if (finished.compareAndSet(false, true)) finish() }
     lateinit var deadline: Job
-    val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+    val job = scope.launch(receiptDispatcher, start = CoroutineStart.LAZY) {
         try { work() }
         catch (e: CancellationException) { throw e }
         catch (e: Exception) { onFailure(e) }

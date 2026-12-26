@@ -116,13 +116,6 @@ internal fun SettingsNavigation(
                                 selected = destination
                             }
                         }
-                        if (BuildConfig.DEBUG) {
-                            item(key = "cloud-sync") {
-                                SettingsCategoryRow(R.string.billing_title, Icons.Default.Cloud, "cloud-sync") {
-                                    context.startActivity(android.content.Intent(context, PlayBillingActivity::class.java))
-                                }
-                            }
-                        }
                         item(key = "language") {
                             SettingsCategoryRow(R.string.title_app_language, Icons.Default.Translate, "language", onLanguage)
                         }

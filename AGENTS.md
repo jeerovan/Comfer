@@ -50,6 +50,23 @@
   local/release testing, and the version 59 language packaging follow-up verified
   on version 60. Use the original release records when investigating recurrence.
 
+# Independent mitigation review
+
+- Read and follow [mitigation-review](.agents/skills/mitigation-review/SKILL.md)
+  for every crash, ANR or regression investigation, mitigation and release
+  recommendation that includes fixes. Apply it to resumed and previously
+  implemented work too. Routine telemetry counts alone do not trigger review.
+- Use independent agents with fresh context for the investigation and blind
+  counter-review before coding, adversarial testing after implementation and
+  the final audit. The implementer cannot fill a review role. An agent assigned
+  one role performs only that role. Preserve original findings and required
+  cases, including earlier failures, interrupted upgrades and pending devices.
+- Run the skill's checker alongside `verification-gate` for the actual decision
+  and artifact. Hold recommendations when a required case, independent review
+  or project release check is missing, stale, blocked or failing, or a serious
+  risk remains open. Each escaped gap needs a lasting regression. Link evidence,
+  dissent and remaining risks in the existing plan and issue history.
+
 # Project regression testing
 
 - Owner authorization (2026-11-11): Redmi is a dedicated test device. Any

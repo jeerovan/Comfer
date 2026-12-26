@@ -138,8 +138,8 @@ android {
         buildConfigField("boolean", "COMFER_JOURNAL_READER", providers.gradleProperty("comferJournalReader").orElse("false").get().toBooleanStrict().toString())
         buildConfigField("boolean", "COMFER_TASK_SYNC", providers.gradleProperty("comferTaskSync").orElse("false").get().toBooleanStrict().toString())
         buildConfigField("boolean", "COMFER_BETA_BILLING", providers.gradleProperty("comferBetaBilling").orElse("false").get().toBooleanStrict().toString())
-        versionCode = 67
-        versionName = "67.0"
+        versionCode = 68
+        versionName = "68.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

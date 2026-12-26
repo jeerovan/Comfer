@@ -140,6 +140,7 @@ import com.jeerovan.comfer.utils.CommonUtil.getShapeFromShape
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.ActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.slideInHorizontally
@@ -166,6 +167,8 @@ import com.jeerovan.comfer.notifications.HomeSetupSheet
 import com.jeerovan.comfer.notifications.NotificationAccessOnboarding
 import com.jeerovan.comfer.notifications.NotificationInboxActivity
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
@@ -691,6 +694,24 @@ fun WidgetHostScreen(
     val isDarkTheme = isSystemInDarkTheme()
     val activation by LauncherLayoutActivation.changes.collectAsState()
     var loadedGeneration by remember { mutableStateOf(-1L) }
+
+    fun releaseWidgetIds(ids: List<Int>) {
+        // Placement and view ownership change on Main. Once an ID is detached,
+        // closing the panel must not cancel its service cleanup.
+        coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            withContext(NonCancellable + Dispatchers.IO) {
+                for (id in ids) {
+                    if (id <= 0) continue // Unbound restore placeholder.
+                    try {
+                        appWidgetHost.deleteAppWidgetId(id)
+                    } catch (error: RuntimeException) {
+                        Log.w("WidgetHost", "Could not release widget ID", error)
+                    }
+                }
+            }
+        }
+    }
+
     fun syncAndRefreshProviders(rows: Int): Job = coroutineScope.launch {
         StartupCoordinator.awaitReady()
         // A failed query is not an uninstall. Retry on the next normal resume.
@@ -708,9 +729,9 @@ fun WidgetHostScreen(
             if (removed.isNotEmpty()) {
                 removed.forEach {
                     WidgetHostViewCache.remove(appWidgetHost, it.widgetId)
-                    appWidgetHost.deleteAppWidgetId(it.widgetId)
                 }
                 boundWidgets.removeAll(removed.toSet())
+                releaseWidgetIds(removed.map { it.widgetId })
                 saveWidgets(context, widgetPrefsTitle, boundWidgets)
             }
         }
@@ -835,42 +856,41 @@ fun WidgetHostScreen(
                     saveWidgets(context, widgetPrefsTitle, boundWidgets)
                 }
         } else {
-            coroutineScope.launch(Dispatchers.IO) {
-                appWidgetHost.deleteAppWidgetId(widgetId)
-            }
+                releaseWidgetIds(listOf(widgetId))
         }
     }
 
-        val configureWidgetLauncher = rememberLauncherForActivityResult(
-            contract = ActivityResultContracts.StartActivityForResult()
-        ) { result ->
-            val appWidgetId = result.data?.getIntExtra(
-                AppWidgetManager.EXTRA_APPWIDGET_ID,
-                AppWidgetManager.INVALID_APPWIDGET_ID
-            ) ?: AppWidgetManager.INVALID_APPWIDGET_ID
-
-            val provider = appWidgetManager.getAppWidgetInfo(appWidgetId)
-            if (result.resultCode == Activity.RESULT_OK) {
-                if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
-                    if (provider != null) {
-                        Log.i("configureWidgetLauncher", "Creating Widget:$appWidgetId:${provider.provider}")
-                        createWidgetView(provider, appWidgetId)
-                    } else {
-                        appWidgetHost.deleteAppWidgetId(appWidgetId)
-                        Log.i("configureWidgetLauncher", "Provider is NULL")
-                    }
-                } else {
-                    Log.i("configureWidgetLauncher","Invalid widgetId")
+        fun handleWidgetResult(
+            result: ActivityResult,
+            onBound: (AppWidgetProviderInfo, Int) -> Unit,
+        ) {
+            val id = result.data?.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID,
+                AppWidgetManager.INVALID_APPWIDGET_ID) ?: AppWidgetManager.INVALID_APPWIDGET_ID
+            val success = result.resultCode == Activity.RESULT_OK
+            if (!success) Toast.makeText(context, stringWidgetBindingCancelled, Toast.LENGTH_SHORT).show()
+            val generation = activation
+            coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                val provider = try {
+                    readWidgetResultProvider(success, id, appWidgetManager::getAppWidgetInfo)
+                } catch (cancelled: CancellationException) {
+                    releaseWidgetIds(listOf(id))
+                    throw cancelled
+                } catch (error: RuntimeException) {
+                    Log.w("WidgetHost", "Could not read the bound provider", error)
+                    null
                 }
-            } else {
-                if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
-                    coroutineScope.launch(Dispatchers.IO) {
-                        appWidgetHost.deleteAppWidgetId(appWidgetId)
-                    }
+                if (provider != null && generation == activation) {
+                    onBound(provider, id)
+                } else if (id > 0) {
+                    releaseWidgetIds(listOf(id))
                 }
-                Toast.makeText(context, stringWidgetBindingCancelled, Toast.LENGTH_SHORT).show()
             }
         }
+
+        val configureWidgetLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.StartActivityForResult()
+        ) { result -> handleWidgetResult(result, ::createWidgetView) }
+
         fun checkConfigureWidget(provider: AppWidgetProviderInfo,appWidgetId:Int) {
             if (provider.configure != null) {
                 // This widget needs configuration
@@ -894,34 +914,7 @@ fun WidgetHostScreen(
         }
         val bindWidgetLauncher = rememberLauncherForActivityResult(
             contract = ActivityResultContracts.StartActivityForResult()
-        ) { result ->
-            val appWidgetId = result.data?.getIntExtra(
-                AppWidgetManager.EXTRA_APPWIDGET_ID,
-                AppWidgetManager.INVALID_APPWIDGET_ID
-            ) ?: AppWidgetManager.INVALID_APPWIDGET_ID
-            val provider = appWidgetManager.getAppWidgetInfo(appWidgetId)
-            if (result.resultCode == Activity.RESULT_OK) {
-                if( appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
-                    if (provider != null) {
-                        Log.i("BindWidgetLauncher", "Checking configuration")
-                        checkConfigureWidget(provider, appWidgetId)
-                    } else {
-                        appWidgetHost.deleteAppWidgetId(appWidgetId)
-                        Log.i("BindWidgetLauncher", "provider is null: $appWidgetId")
-                    }
-                } else {
-                    Log.i("BindWidgetLauncher", "Invalid appWidgetId")
-                }
-            } else {
-                // User cancelled the binding. Clean up the allocated ID.
-                if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
-                    coroutineScope.launch(Dispatchers.IO) {
-                        appWidgetHost.deleteAppWidgetId(appWidgetId)
-                    }
-                }
-                Toast.makeText(context, stringWidgetBindingCancelled, Toast.LENGTH_SHORT).show()
-            }
-        }
+        ) { result -> handleWidgetResult(result, ::checkConfigureWidget) }
 
         if (boundWidgets.isEmpty() && !editMode) {
             Box(
@@ -959,8 +952,8 @@ fun WidgetHostScreen(
                 },
                 onWidgetRemove = { widgetToRemove ->
                     WidgetHostViewCache.remove(appWidgetHost, widgetToRemove.widgetId)
-                    appWidgetHost.deleteAppWidgetId(widgetToRemove.widgetId)
                     boundWidgets.remove(widgetToRemove)
+                    releaseWidgetIds(listOf(widgetToRemove.widgetId))
                     coroutineScope.launch {
                         saveWidgets(context, widgetPrefsTitle, boundWidgets)
                     }

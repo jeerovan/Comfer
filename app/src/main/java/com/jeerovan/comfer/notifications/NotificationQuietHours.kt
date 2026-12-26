@@ -20,6 +20,10 @@ import kotlinx.coroutines.flow.asStateFlow
 enum class QuietHealth { OFF, ACTIVE, SCHEDULED, UNAVAILABLE, ACCESS_NEEDED, SYSTEM_DISABLED, CLEANUP_NEEDED, FAILED }
 data class QuietStatus(val health: QuietHealth = QuietHealth.OFF, val nextBoundary: Long? = null, val focusUntil: Long = 0)
 
+// Keep both receiver dispatch and reconciliation independent of the ordinary IO
+// limit. A single worker suffices because the rule has one serialized owner.
+private val quietReconciliationDispatcher = Dispatchers.IO.limitedParallelism(1)
+
 /** Owns one automatic rule. Never sets global interruption filters or another owner's policy. */
 object NotificationQuietHours {
     private val mutable = MutableStateFlow(QuietStatus())
@@ -50,7 +54,7 @@ object NotificationQuietHours {
         }
     }
 
-    suspend fun reconcile(context: Context, explicitEnable: Boolean = false): Boolean = withContext(Dispatchers.IO) {
+    suspend fun reconcile(context: Context, explicitEnable: Boolean = false): Boolean = withContext(quietReconciliationDispatcher) {
         synchronized(monitor) { reconcileSafely(context, explicitEnable) }
     }
 
@@ -212,7 +216,7 @@ class ComferQuietConditionProvider : ConditionProviderService() {
 class NotificationQuietReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val pending = goAsync()
-        CoroutineScope(Dispatchers.IO).launch {
+        CoroutineScope(quietReconciliationDispatcher).launch {
             try { NotificationQuietHours.reconcile(context.applicationContext) } finally { pending.finish() }
         }
     }

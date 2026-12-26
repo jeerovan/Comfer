@@ -28,6 +28,42 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class RenderedIconStoreTest {
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 30, maxSdkVersion = 30)
+    @Suppress("DEPRECATION")
+    @Test fun android11FreshInventoryReusesLabelAfterMemoryTrim() = runBlocking {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        check(context.packageName.endsWith(".notificationtest"))
+        val launcher = context.getSystemService(android.content.pm.LauncherApps::class.java)
+        val profile = android.os.Process.myUserHandle()
+        val fixture = "comfer.test.label.resources"
+        fun settings() = launcher.getActivityList("com.android.settings", profile)
+            .minBy { it.componentName.flattenToString() }
+        fun appearance() = IconAppearance(context, null, false, PreferenceManager.getThemedColors(context), true)
+        try {
+            val activity = settings()
+            val style = appearance()
+            val key = style.key(activity, 0, 32).copy(pkg = fixture)
+            val scope = checkNotNull(style.labelScope(activity))
+            RenderedIconCache.remove(context, setOf(fixture), null)
+            RenderedIconCache.obtain(context, key, 32) { Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888) }
+            val label = RenderedIconCache.resolveLabel(context, key, scope, RenderedIconCache.revision, null) {
+                activity.label.toString().trim()
+            }
+            assertTrue(label.isNotBlank())
+            instrumentation.runOnMainSync {
+                (context.applicationContext as ComferApp).onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+            }
+            val nextActivity = settings()
+            val nextStyle = appearance()
+            val nextKey = nextStyle.key(nextActivity, 0, 32).copy(pkg = fixture)
+            assertEquals(label, RenderedIconCache.resolveLabel(context, nextKey, nextStyle.labelScope(nextActivity),
+                RenderedIconCache.revision, null) { error("Reopened unchanged package resources") })
+        } finally {
+            RenderedIconCache.remove(context, setOf(fixture), null)
+        }
+    }
+
     @Suppress("DEPRECATION")
     @Test fun pressureTrimReleasesIconsWithoutDiscardingVisibleOrPersistedArtwork() = runBlocking {
         val instrumentation = InstrumentationRegistry.getInstrumentation()

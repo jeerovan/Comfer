@@ -106,7 +106,14 @@ internal object TaskReminderDelivery {
                     version = intent.getLongExtra("version", -1), action = action,
                     minutes = intent.getIntExtra("minutes", 10)))
             }
-            TaskReminders.reconcile(app)
+            // Boot and replacement only refresh state. The receipt and retry alarm
+            // are durable now, so a cold database open need not hold up the next
+            // receiver. Alarms, actions and retries still wait for reconciliation.
+            if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+                TaskReminders.request(app)
+            } else {
+                TaskReminders.reconcile(app)
+            }
         }
     }
 

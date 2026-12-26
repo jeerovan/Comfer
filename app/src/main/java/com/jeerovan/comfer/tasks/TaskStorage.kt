@@ -92,6 +92,15 @@ internal object TaskStorage {
                 buildList { while (rows.moveToNext()) add(rows.getString(0)) }
             }
             check("tasks" in tables)
+            // Android may retain a rollback journal after a successful commit.
+            // Once SQLite has recovered and checked the source, let its pager
+            // retire that journal under its own lock. Never unlink it ourselves.
+            val journal = File(source.path + "-journal")
+            if (journal.exists()) {
+                check(db.scalar("PRAGMA main.journal_mode=TRUNCATE").equals("truncate", true))
+                check(db.scalar("PRAGMA main.journal_mode=DELETE").equals("delete", true))
+                check(!journal.exists()) { "Legacy task journal is still in use" }
+            }
             // ATTACH inherits OPEN_READWRITE without CREATE from the existing source.
             check(stage.createNewFile())
             // Bind the key as data. Never put key material in SQL or exception messages.

@@ -1,0 +1,3 @@
+interface:
+  display_name: "Mitigation Review"
+  short_description: "Independently check mitigation coverage before release"

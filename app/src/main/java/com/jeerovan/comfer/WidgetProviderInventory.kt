@@ -75,6 +75,15 @@ class WidgetProviderInventory(
     }
 }
 
+internal suspend fun readWidgetResultProvider(
+    success: Boolean,
+    id: Int,
+    lookup: (Int) -> AppWidgetProviderInfo?,
+): AppWidgetProviderInfo? {
+    if (!success || id <= 0) return null
+    return withContext(Dispatchers.IO) { lookup(id) }
+}
+
 /** A failed query must never look like confirmation that a bound widget was removed. */
 internal fun readWidgetProviderInventory(
     queryProviders: () -> List<AppWidgetProviderInfo>,

@@ -271,15 +271,23 @@ internal object LocalSpatialRepository {
     internal suspend fun generateCloudScene(context: Context, url: String, output: File,
         fetch: suspend (String, Long) -> ByteArray = AssetDownloader(context)::downloadAsset) {
         requireHttpsAsset(url)
-        val manifest = SpatialSceneManifest.parse(fetch(url, 64L * 1024).toString(Charsets.UTF_8))
+        // A socket read can return normally after the scene was superseded.
+        // Do not start another download or decode while holding the scene lock.
+        suspend fun loadAsset(asset: String, limit: Long): ByteArray {
+            currentCoroutineContext().ensureActive()
+            val bytes = fetch(asset, limit)
+            currentCoroutineContext().ensureActive()
+            return bytes
+        }
+        val manifest = SpatialSceneManifest.parse(loadAsset(url, 64L * 1024).toString(Charsets.UTF_8))
         val names = spatialLayerNames(manifest.layers.size)
         var width = 0; var height = 0
         for ((index, asset) in manifest.layers.withIndex()) {
-            currentCoroutineContext().ensureActive()
-            val mesh = DepthMesh.parse(fetch(asset.depthUrl, 1024L * 1024).toString(Charsets.UTF_8))
+            val mesh = DepthMesh.parse(loadAsset(asset.depthUrl, 1024L * 1024).toString(Charsets.UTF_8))
             val temporary = File.createTempFile("cloud-layer-", ".image", context.cacheDir)
             try {
-                temporary.writeBytes(fetch(asset.imageUrl, 25L * 1024 * 1024))
+                temporary.writeBytes(loadAsset(asset.imageUrl, 25L * 1024 * 1024))
+                currentCoroutineContext().ensureActive()
                 val decoded = decodeWallpaperDrawable(context, temporary)
                 val bitmap = if (decoded.config == Bitmap.Config.ARGB_8888) decoded else copyArgb(decoded)
                 try {
@@ -311,6 +319,7 @@ internal object LocalSpatialRepository {
         }
 
         suspend fun downloadAsset(url: String, limit: Long): ByteArray {
+            currentCoroutineContext().ensureActive()
             requireHttpsAsset(url)
             val connection = (java.net.URL(url).openConnection() as javax.net.ssl.HttpsURLConnection).apply {
                 // Match photo downloads: older Android trust stores lack current CAs.
@@ -320,6 +329,7 @@ internal object LocalSpatialRepository {
                 readTimeout = 20_000
             }
             return try {
+                currentCoroutineContext().ensureActive()
                 val bytes = java.io.ByteArrayOutputStream()
                 connection.getInputStream().use { input ->
                     val buffer = ByteArray(16 * 1024)
@@ -333,6 +343,7 @@ internal object LocalSpatialRepository {
                         bytes.write(buffer, 0, read)
                     }
                 }
+                currentCoroutineContext().ensureActive()
                 bytes.toByteArray()
             } finally { (connection as? java.net.HttpURLConnection)?.disconnect() }
         }

@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -25,6 +27,32 @@ class SpatialSceneTest {
                 else -> bytes
             }
         }
+    }
+
+    @Test fun cancelledDepthReadDoesNotStartAnotherLayerRequest() = runBlocking {
+        val root = File(context.cacheDir, "cloud-layer-cancel").apply { deleteRecursively(); mkdirs() }
+        val requested = mutableListOf<String>()
+        val manifest = """{"version":1,"layers":[{"imageUrl":"https://test.invalid/image","depthUrl":"https://test.invalid/depth"}]}"""
+        try {
+            val preparation = launch {
+                LocalSpatialRepository.generateCloudScene(context, "https://test.invalid/manifest", root) { url, _ ->
+                    requested += url.substringAfterLast('/')
+                    when (requested.last()) {
+                        "manifest" -> manifest.toByteArray()
+                        "depth" -> {
+                            // A blocking read can return its final bytes after cancellation.
+                            coroutineContext[Job]!!.cancel()
+                            "1 1\n0 0 0 0".toByteArray()
+                        }
+                        else -> png
+                    }
+                }
+            }
+            preparation.join()
+            assertTrue(preparation.isCancelled)
+            assertEquals(listOf("manifest", "depth"), requested)
+            assertFalse(File(root, "ready").exists())
+        } finally { root.deleteRecursively() }
     }
 
     @Test fun serverPngIsReusedWhenItAlreadyRendersAsThePreparedLayer() = runBlocking {

@@ -47,6 +47,22 @@ import java.util.concurrent.atomic.AtomicInteger
 
 class WidgetProviderRecoveryTest {
     @get:Rule val compose = createEmptyComposeRule()
+
+    @Test fun widgetResultsOnlyQueryValidSuccessfulIdsOffMain() = runBlocking {
+        withContext(Dispatchers.Main) {
+            val lookups = mutableListOf<Pair<Int, Boolean>>()
+            val provider = AppWidgetProviderInfo()
+            val lookup = { id: Int ->
+                lookups += id to (Looper.myLooper() == Looper.getMainLooper())
+                provider
+            }
+            assertNull(readWidgetResultProvider(false, 31, lookup))
+            assertNull(readWidgetResultProvider(true, AppWidgetManager.INVALID_APPWIDGET_ID, lookup))
+            assertSame(provider, readWidgetResultProvider(true, 32, lookup))
+            assertEquals(listOf(32 to false), lookups)
+            assertTrue(Looper.myLooper() == Looper.getMainLooper())
+        }
+    }
     private val context get() = ApplicationProvider.getApplicationContext<Context>()
     private fun shell(command: String) {
         ParcelFileDescriptor.AutoCloseInputStream(
@@ -276,9 +292,15 @@ class WidgetProviderRecoveryTest {
         val component = ComponentName(context.packageName, AnrFixtureWidgetProvider::class.java.name)
         val provider = manager.installedProviders.single { it.provider == component }
         val views = CopyOnWriteArrayList<AppWidgetHostView>()
+        val deleted = CopyOnWriteArrayList<Pair<Int, Boolean>>()
         val host = object : AppWidgetHost(context, 22058) {
             override fun onCreateView(context: Context, id: Int, info: AppWidgetProviderInfo): AppWidgetHostView =
                 AppWidgetHostView(context).also(views::add)
+
+            override fun deleteAppWidgetId(appWidgetId: Int) {
+                deleted += appWidgetId to (Looper.myLooper() == Looper.getMainLooper())
+                super.deleteAppWidgetId(appWidgetId)
+            }
         }
         val slot = "widget-refresh-regression"
         val original = runBlocking { ComferRepository.getWidgetPlacement(context, slot)?.widgetsJson }
@@ -364,7 +386,9 @@ class WidgetProviderRecoveryTest {
                 compose.waitUntil(15_000) {
                     runBlocking { ComferRepository.getWidgetPlacement(context, slot)?.widgetsJson == "[]" }
                 }
+                compose.waitUntil(10_000) { manager.getAppWidgetInfo(id) == null }
                 assertNull(manager.getAppWidgetInfo(id))
+                assertEquals("Delete each orphan once, off Main", listOf(id to false), deleted.toList())
                 compose.waitForIdle()
                 compose.runOnIdle {
                     // Read ownership after disposal; do not rely on nondeterministic GC timing.

@@ -22,17 +22,43 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.jeerovan.comfer.LongPressHint
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 internal enum class NotificationGuide { RULE_SWIPE, CARD_HOLD, CARD_SWIPE }
 
 // Versioned because the old flags also counted elapsed time as learning an action.
 internal const val NOTIFICATION_GUIDE_PREFERENCES = "notification_gesture_guides_actions"
 
-internal fun finishNotificationGuide(context: Context, kind: NotificationGuide) {
-    val prefs = context.getSharedPreferences(NOTIFICATION_GUIDE_PREFERENCES, Context.MODE_PRIVATE)
-    if (kind == NotificationGuide.CARD_SWIPE && !prefs.getBoolean(NotificationGuide.CARD_HOLD.name, false)) return
-    prefs.edit().putBoolean(kind.name, true).apply()
+// A successful action can remove the card immediately. Keep its write alive
+// and serialize it with later actions so a swipe cannot overtake a hold.
+private val guideIo = Dispatchers.IO.limitedParallelism(1)
+private val guideWrites = CoroutineScope(SupervisorJob() + guideIo)
+
+internal fun finishNotificationGuide(context: Context, kind: NotificationGuide): Job {
+    val app = context.applicationContext
+    return guideWrites.launch {
+        val prefs = app.getSharedPreferences(NOTIFICATION_GUIDE_PREFERENCES, Context.MODE_PRIVATE)
+        if (kind == NotificationGuide.CARD_SWIPE && !prefs.getBoolean(NotificationGuide.CARD_HOLD.name, false)) return@launch
+        prefs.edit().putBoolean(kind.name, true).apply()
+    }
 }
+
+private fun guideProgress(context: Context) = callbackFlow {
+    val prefs = context.getSharedPreferences(NOTIFICATION_GUIDE_PREFERENCES, Context.MODE_PRIVATE)
+    val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> trySend(prefs) }
+    prefs.registerOnSharedPreferenceChangeListener(listener)
+    trySend(prefs)
+    awaitClose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+}.conflate().map { it.all }.flowOn(guideIo)
 
 /** Device-local learning state, separate from backed-up notification configuration. */
 @Composable
@@ -42,17 +68,15 @@ internal fun NotificationGuideTarget(
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
-    val prefs = remember(context) { context.getSharedPreferences(NOTIFICATION_GUIDE_PREFERENCES, Context.MODE_PRIVATE) }
-    var revision by remember { mutableIntStateOf(0) }
-    DisposableEffect(prefs) {
-        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> revision++ }
-        prefs.registerOnSharedPreferenceChangeListener(listener)
-        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
-    }
-    val kind = remember(guides, enabled, revision) { if (enabled) guides.firstOrNull {
-        !prefs.getBoolean(it.name, false) &&
-            (it != NotificationGuide.CARD_SWIPE || prefs.getBoolean(NotificationGuide.CARD_HOLD.name, false))
-    } else null }
+    val kind = if (enabled && guides.isNotEmpty()) {
+        val progress by remember(context) { guideProgress(context.applicationContext) }.collectAsState(initial = null)
+        progress?.let { learned ->
+            guides.firstOrNull {
+                learned[it.name] != true &&
+                    (it != NotificationGuide.CARD_SWIPE || learned[NotificationGuide.CARD_HOLD.name] == true)
+            }
+        }
+    } else null
     var visible by remember { mutableStateOf(false) }
     Box(Modifier.fillMaxWidth().onGloballyPositioned { visible = it.boundsInWindow().height >= 48 * context.resources.displayMetrics.density }) {
         content()

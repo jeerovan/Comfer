@@ -21,7 +21,11 @@ local.properties
 .kotlin/
 /.serena/
 /.codex/
-/.agents/
+# Share the project mitigation review skill only. Keep local agent settings private.
+/.agents/*
+!/.agents/skills/
+/.agents/skills/*
+!/.agents/skills/mitigation-review/
 .env
 .env.*
 !.env.example

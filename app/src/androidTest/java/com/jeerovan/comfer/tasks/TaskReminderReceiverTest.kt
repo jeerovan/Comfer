@@ -3,18 +3,39 @@ package com.jeerovan.comfer.tasks
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import com.jeerovan.comfer.StartupCoordinator
+import android.util.AtomicFile
 import androidx.test.platform.app.InstrumentationRegistry
+import com.jeerovan.comfer.StartupCoordinator
+import com.jeerovan.comfer.withBusyIo
 import kotlinx.coroutines.*
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
 import java.io.IOException
-import android.util.AtomicFile
 
 class TaskReminderReceiverTest {
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
     private fun inbox() = TaskReminderInbox(File(context.noBackupFilesDir, "task-reminder-inbox.json"))
+
+    @Test fun packageUpdateSavesWorkBeforeFinishingWithSharedIoFull() = runBlocking {
+        withFixture {
+            val finished = CompletableDeferred<Unit>()
+            withBusyIo {
+                // Package replacement is protected. Enter through the same handoff as onReceive.
+                TaskReminderDelivery.receive(context, Intent(Intent.ACTION_MY_PACKAGE_REPLACED)) {
+                    finished.complete(Unit)
+                }
+                assertTrue("Update waited for ordinary IO",
+                    withTimeoutOrNull(3_000) { finished.await(); true } == true)
+                assertEquals(1, inbox().read().size)
+            }
+            // Releasing IO must be enough. Calling reconcile here would mask a lost request.
+            withTimeout(10_000) {
+                while (TaskReminderDelivery.pending(context).isNotEmpty()) delay(50)
+            }
+            assertTrue(inbox().read().isEmpty())
+        }
+    }
 
     @Test fun stalledStartupFinishesBroadcastBeforeAndroidDeadline() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext

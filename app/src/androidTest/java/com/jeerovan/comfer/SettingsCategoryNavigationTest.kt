@@ -41,34 +41,31 @@ class SettingsCategoryNavigationTest {
         }
     }
 
-    @Test fun cloudSyncOpensFromSettingsAndBackReturnsToMenu() {
+    @Test fun cloudSyncIsHiddenAndNeighboringDestinationsStayUsable() {
         ready()
         val list = compose.onNodeWithTag("settings-list")
-        list.performScrollToNode(hasTestTag("settings-category-language"))
-        compose.onNodeWithTag("settings-category-language").assertIsDisplayed().assertHasClickAction()
-        // At large font sizes a landscape viewport can show fewer than three rows.
-        val landscape = compose.activity.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-        if (landscape) list.performScrollToNode(hasTestTag("settings-category-PERFORMANCE"))
-        compose.onNodeWithTag("settings-category-PERFORMANCE").assertIsDisplayed()
-        if (landscape) list.performScrollToNode(hasTestTag("settings-category-cloud-sync"))
-        val cloudSync = compose.onNodeWithTag("settings-category-cloud-sync")
-        cloudSync.assertIsDisplayed().assertHasClickAction()
-            .assert(hasText(compose.activity.getString(R.string.billing_title)))
-
-        val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val settings = compose.activity
-        val monitor = instrumentation.addMonitor(PlayBillingActivity::class.java.name, null, false)
-        try {
-            cloudSync.performClick()
-            val billing = requireNotNull(instrumentation.waitForMonitorWithTimeout(monitor, 10_000))
-            // The monitor can fire while Settings still owns the Back key.
-            compose.waitUntil(10_000) { compose.runOnUiThread { billing.hasWindowFocus() } }
-            instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
-            compose.waitUntil(10_000) { compose.runOnUiThread { settings.hasWindowFocus() } }
-            cloudSync.assertIsDisplayed()
-        } finally {
-            instrumentation.removeMonitor(monitor)
+        val title = compose.activity.getString(R.string.billing_title)
+        fun checkHidden() {
+            compose.onNodeWithTag("settings-category-cloud-sync").assertDoesNotExist()
+            compose.onNodeWithText(title).assertDoesNotExist()
         }
+        // Lazy rows outside the viewport cannot be checked from the initial screen.
+        // Visit every category, the language row, four listings and the section header.
+        for (index in 0..SettingsPage.entries.size + 1 + 4) {
+            list.performScrollToIndex(index)
+            checkHidden()
+        }
+        open(SettingsPage.PERFORMANCE)
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        list.performScrollToNode(hasTestTag("settings-category-language"))
+        checkHidden()
+        val language = compose.onNodeWithTag("settings-category-language")
+        language.assertIsDisplayed().performClick()
+        compose.onNode(isDialog()).assertIsDisplayed()
+        instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        language.assertIsDisplayed()
+        checkHidden()
     }
 
     @Test fun categoriesRetainEveryGroupAndBackReturnsToMenu() {

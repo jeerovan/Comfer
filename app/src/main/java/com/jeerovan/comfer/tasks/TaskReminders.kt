@@ -46,12 +46,13 @@ internal object TaskReminders {
             var state = original.materialize()
             if(state != original) TaskStore.write(context, state)
             val now = System.currentTimeMillis()
-            val summaryExtras = manager.activeNotifications.firstOrNull { it.tag == "tasks-summary" }?.notification?.extras
+            val activeNotifications = manager.activeNotifications
+            val summaryExtras = activeNotifications.firstOrNull { it.tag == "tasks-summary" }?.notification?.extras
             val groupIds = summaryExtras?.getStringArrayList("taskIds").orEmpty()
             val groupVersions = summaryExtras?.getLongArray("taskVersions") ?: longArrayOf()
             var groupedTasks = groupIds.mapIndexedNotNull { index, id -> state.tasks.find { it.id == id && it.version == groupVersions.getOrNull(index) && it.completedAt == null && it.snoozedUntil == null && it.reminder } }
             val survivingChildren = mutableListOf<TaskItem>()
-            manager.activeNotifications.filter { it.tag?.startsWith("task:") == true }.forEach { active ->
+            activeNotifications.filter { it.tag?.startsWith("task:") == true }.forEach { active ->
                 val task = state.tasks.find { "task:${it.id}:${it.version}" == active.tag }
                 if(task == null || task.completedAt != null || task.version != active.notification.extras.getLong("taskVersion") || !task.reminder || task.snoozedUntil != null) manager.cancel(active.tag, active.id)
                 else survivingChildren += task

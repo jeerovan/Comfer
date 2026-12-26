@@ -9,6 +9,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.FutureTask
 
 @Entity(tableName = "task_authored_edits")
 data class TaskAuthoredEdit(@PrimaryKey val taskId: String, val mutation: String, val utcMicros: Long, val deleted: Boolean, val document: String? = null)
@@ -233,9 +235,27 @@ abstract class TaskDatabase : RoomDatabase() {
             }
         }
         internal val migrations = arrayOf<androidx.room.migration.Migration>(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12)
-        @Volatile private var instance: TaskDatabase? = null
-        fun get(context: Context): TaskDatabase = instance ?: synchronized(this) {
-            instance ?: TaskStorage.open(context).also { instance = it }
+        private val opener = TaskDatabaseOpener { TaskStorage.open(it) }
+        fun get(context: Context): TaskDatabase = opener.get(context)
+    }
+}
+
+internal class TaskDatabaseOpener(private val open: (Context) -> TaskDatabase) {
+    @Volatile private var attempt: FutureTask<TaskDatabase>? = null
+
+    fun get(context: Context): TaskDatabase {
+        val current = attempt ?: synchronized(this) {
+            attempt ?: FutureTask { open(context) }.also { attempt = it }
+        }
+        // Startup and reminder workers share one conversion, including its failure.
+        // FutureTask runs inline once. A successful open stays cached for this process.
+        current.run()
+        try {
+            return current.get()
+        } catch (failure: ExecutionException) {
+            // An older waiter must never clear a newer retry.
+            synchronized(this) { if (attempt === current) attempt = null }
+            throw failure.cause ?: failure
         }
     }
 }
